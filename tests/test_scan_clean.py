@@ -144,12 +144,19 @@ def test_invisible_name():
 
 
 def test_cli_scan_and_clean(infected_usb, backend, capsys):
-    assert main(["scan", str(infected_usb)], backend=backend) == 0
+    assert main(["scan", str(infected_usb), "--force"], backend=backend) == 0
     out = capsys.readouterr().out
     assert "악성 바로가기 2개" in out
-    assert main(["clean", str(infected_usb), "--yes"], backend=backend) == 0
+    assert main(["clean", str(infected_usb), "--yes", "--force"], backend=backend) == 0
     assert scan(infected_usb, backend).clean
 
 
 def test_cli_missing_path(tmp_path, backend):
     assert main(["scan", str(tmp_path / "nope")], backend=backend) == 2
+
+
+def test_cli_refuses_system_drive(infected_usb, backend, monkeypatch):
+    import usb_unshortcut.cli as cli
+    monkeypatch.setattr(cli, "_is_system_drive", lambda p: True)
+    assert main(["clean", str(infected_usb), "--yes"], backend=backend) == 2
+    assert (infected_usb / "autorun.inf").exists()

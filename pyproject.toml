@@ -7,7 +7,7 @@ name = "usb-unshortcut"
 dynamic = ["version"]
 description = "USB 바로가기 바이러스(Shortcut virus)로 숨겨진 파일을 복구하는 도구"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 keywords = ["usb", "shortcut virus", "autorun", "malware", "recovery", "windows"]
 classifiers = [
