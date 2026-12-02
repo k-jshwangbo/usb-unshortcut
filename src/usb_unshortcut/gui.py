@@ -378,7 +378,7 @@ class App:
         )
         self.subtitle.pack(anchor="w", pady=(self.px(2), 0))
 
-        self.theme_btn = ttk.Menubutton(header, text="")
+        self.theme_btn = ttk.Menubutton(header, text="", cursor="hand2")
         menu = tk.Menu(self.theme_btn, tearoff=False)
         for key in th.THEME_CHOICES:
             menu.add_radiobutton(label=th.THEME_LABELS[key], value=key, variable=self.theme_choice,
@@ -398,12 +398,13 @@ class App:
                                       font=self.fonts["body"])
         self.drive_box.pack(side="left")
         self.drive_box.bind("<<ComboboxSelected>>", lambda e: self._reset_results())
-        self.folder_btn = ttk.Button(bar, text="폴더 선택…", command=self.choose_folder)
+        self.folder_btn = ttk.Button(bar, text="폴더 선택…", command=self.choose_folder, cursor="hand2")
         self.folder_btn.pack(side="left", padx=(self.px(8), 0))
 
-        self.clean_btn = ttk.Button(bar, text="복구하기", command=self.start_clean, state="disabled", width=10)
+        self.clean_btn = ttk.Button(bar, text="복구하기", command=self.start_clean, width=10)
+        self._btn_state(self.clean_btn, "disabled")
         self.clean_btn.pack(side="right")
-        self.scan_btn = ttk.Button(bar, text="검사하기", command=self.start_scan, width=10)
+        self.scan_btn = ttk.Button(bar, text="검사하기", command=self.start_scan, width=10, cursor="hand2")
         self.scan_btn.pack(side="right", padx=(0, self.px(8)))
 
         # 상태 안내
@@ -427,7 +428,7 @@ class App:
             footer, text="복구 후에는 이 USB를 꽂았던 PC도 백신으로 검사하세요.", font=self.fonts["small"]
         )
         self.footer_note.pack(side="left")
-        self.open_btn = ttk.Button(footer, text="격리 폴더 열기", command=self.open_quarantine)
+        self.open_btn = ttk.Button(footer, text="격리 폴더 열기", command=self.open_quarantine, cursor="hand2")
         self.progress = ttk.Progressbar(footer, mode="indeterminate", length=self.px(160))
 
         # 결과 영역: 빈 상태 ↔ 표
@@ -442,7 +443,7 @@ class App:
             ("path", "경로", 260, True),
             ("reason", "내용", 320, True),
         ):
-            self.tree.heading(c, text=title, anchor="w")
+            self.tree.heading(c, text=title, anchor="center")
             self.tree.column(c, width=self.px(w), stretch=stretch, anchor="w")
         sb = ttk.Scrollbar(self.table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
@@ -536,6 +537,11 @@ class App:
         return Path(self._drive_map.get(v, v))
 
     # ------------------------------------------------------------ actions
+    @staticmethod
+    def _btn_state(btn: ttk.Widget, state: str) -> None:
+        """버튼 상태를 바꾸고, 누를 수 있을 때만 손 모양 커서를 보인다."""
+        btn.configure(state=state, cursor="" if state == "disabled" else "hand2")
+
     def _needs_clean(self) -> bool:
         return self.report is not None and not self.report.clean and self.result is None
 
@@ -549,10 +555,10 @@ class App:
         self.busy = busy
         state = "disabled" if busy else "normal"
         for b in (self.scan_btn, self.folder_btn, self.theme_btn):
-            b.configure(state=state)
+            self._btn_state(b, state)
         self.drive_box.configure(state="disabled" if busy else "readonly")
         if busy:
-            self.clean_btn.configure(state="disabled")
+            self._btn_state(self.clean_btn, "disabled")
             self.open_btn.pack_forget()
             self.progress.pack(side="right")
             self.progress.start(12)
@@ -629,7 +635,7 @@ class App:
             self._show_empty(True)
             self.empty.set_text("깨끗합니다", "바로가기 바이러스의 흔적을 찾지 못했습니다.")
             self.banner.show("success", "문제가 없습니다", f"{report.root} 은(는) 깨끗합니다.{warn}")
-            self.clean_btn.configure(state="disabled")
+            self._btn_state(self.clean_btn, "disabled")
         else:
             self._show_empty(False)
             if report.infected:
@@ -638,7 +644,7 @@ class App:
             else:
                 self.banner.show("warn", "숨겨진 항목이 있습니다",
                                  f"[복구하기]를 누르면 다시 보이게 합니다.{warn}")
-            self.clean_btn.configure(state="normal")
+            self._btn_state(self.clean_btn, "normal")
         self._emphasize(self.clean_btn if self._needs_clean() else self.scan_btn)
 
     def start_clean(self) -> None:
@@ -669,7 +675,7 @@ class App:
         self.report = report
         self._show_report(report)
         self.result = result
-        self.clean_btn.configure(state="disabled")
+        self._btn_state(self.clean_btn, "disabled")
         self._emphasize(self.scan_btn)
         summary = (f"격리 {len(result.quarantined)}개 · 숨김 해제 {len(result.unhidden)}개 · "
                    f"원본 복원 {len(result.restored)}개")
@@ -703,7 +709,7 @@ class App:
         for c in self.cards.values():
             c.set(None)
         self.tree.delete(*self.tree.get_children())
-        self.clean_btn.configure(state="disabled")
+        self._btn_state(self.clean_btn, "disabled")
         self._emphasize(self.scan_btn)
         self.open_btn.pack_forget()
         self._show_empty(True)

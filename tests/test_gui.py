@@ -125,3 +125,26 @@ def test_settings_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(gui.th, "settings_path", lambda: tmp_path / "x" / "settings.json")
     gui.th.save_settings({"theme": "dark"})
     assert gui.th.load_settings() == {"theme": "dark"}
+
+
+def test_gui_cursor_and_header_alignment(infected_usb, backend, monkeypatch):
+    monkeypatch.setattr(gui, "_is_system_drive", lambda p: False)
+    root = _make_root()
+    try:
+        app = gui.App(root, backend, theme_choice="light", persist=False)
+        for b in (app.scan_btn, app.folder_btn, app.theme_btn, app.open_btn):
+            assert str(b.cget("cursor")) == "hand2"
+        # 비활성 버튼은 일반 커서
+        assert str(app.clean_btn.cget("state")) == "disabled"
+        assert str(app.clean_btn.cget("cursor")) == ""
+        for c in ("kind", "path", "reason"):
+            assert str(app.tree.heading(c, "anchor")) == "center"
+
+        app.drive_var.set(str(infected_usb))
+        app.start_scan()
+        assert str(app.scan_btn.cget("cursor")) == ""  # 검사 중에는 비활성
+        _pump(root, lambda: app.report is not None and not app.busy)
+        assert str(app.clean_btn.cget("cursor")) == "hand2"
+        assert str(app.scan_btn.cget("cursor")) == "hand2"
+    finally:
+        root.destroy()
