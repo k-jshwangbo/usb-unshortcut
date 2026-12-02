@@ -35,6 +35,34 @@ INTERPRETERS = (
     "conhost",
 )
 
+# 원래부터 숨겨져 있는 게 정상인 항목: 기본적으로 '숨김 해제' 대상에서 뺀다
+NORMALLY_HIDDEN_NAMES = {
+    "desktop.ini", "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "folder.jpg",
+    "albumartsmall.jpg", "indexervolumeguid", "wpsettings.dat",
+    ".git", ".svn", ".hg", ".bzr",
+    ".ds_store", ".spotlight-v100", ".trashes", ".fseventsd", ".temporaryitems",
+    ".apdisk", ".documentrevisions-v100", ".localized",
+}
+OFFICE_LOCK_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".hwp", ".hwpx", ".rtf"}
+
+
+def is_normally_hidden(path: Path, root: Path) -> bool:
+    """원래 숨겨진 게 정상인 항목인지(또는 그런 폴더 안에 있는지)."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        parts = (path.name,)
+    for part in parts:
+        low = part.lower()
+        if low in NORMALLY_HIDDEN_NAMES or low.startswith("._"):
+            return True
+    low = path.name.lower()
+    # 오피스/한글 문서를 열 때 생기는 잠금 파일(~$문서.docx)
+    if low.startswith("~$") and Path(low).suffix in OFFICE_LOCK_EXT:
+        return True
+    return False
+
+
 # 루트에 있으면 무조건 의심
 ALWAYS_SUSPICIOUS_EXT = {".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".hta", ".scr", ".pif"}
 # 루트에서 숨김 상태이거나 악성 바로가기가 가리킬 때만 의심
@@ -83,6 +111,8 @@ class ScanReport:
     hidden_items: List[Path] = field(default_factory=list)
     containers: List[Path] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    # 원래 숨겨진 게 정상이라 숨김 해제 대상에서 뺀 항목
+    excluded_hidden: List[Path] = field(default_factory=list)
 
     @property
     def to_quarantine(self) -> List[Finding]:
@@ -183,7 +213,13 @@ def _referenced_payloads(info: LnkInfo, lnk_path: Path, root: Path) -> Set[Path]
     return found
 
 
-def scan(root: Path, backend: AttributeBackend, progress: Optional[ProgressFn] = None) -> ScanReport:
+def scan(
+    root: Path,
+    backend: AttributeBackend,
+    progress: Optional[ProgressFn] = None,
+    include_normal_hidden: bool = False,
+) -> ScanReport:
+    """include_normal_hidden=True 이면 desktop.ini, .git 같은 항목도 숨김 해제 대상에 넣는다."""
     root = Path(root)
     report = ScanReport(root=root)
 
@@ -265,5 +301,11 @@ def scan(root: Path, backend: AttributeBackend, progress: Optional[ProgressFn] =
         flagged[p] = reason
 
     # 4) 숨김 해제 대상(격리 대상 제외)
-    report.hidden_items = sorted(p for p in hidden if p not in flagged)
+    for p in sorted(hidden):
+        if p in flagged:
+            continue
+        if not include_normal_hidden and p not in containers and is_normally_hidden(p, root):
+            report.excluded_hidden.append(p)
+        else:
+            report.hidden_items.append(p)
     return report

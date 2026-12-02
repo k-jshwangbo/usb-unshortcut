@@ -1,0 +1,425 @@
+"""GUI 화면 부품: 둥근 패널, 요약 카드, 안내 띠, 빈 화면, 작업 중 화면, 툴팁."""
+
+from __future__ import annotations
+
+import tkinter as tk
+import tkinter.font as tkfont
+from tkinter import ttk
+from typing import TYPE_CHECKING, Callable, Dict, Optional, Tuple
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .gui import App
+
+
+# ---------------------------------------------------------------------------
+# 그리기 도우미
+# ---------------------------------------------------------------------------
+
+
+def round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+
+def _hex(c: str) -> Tuple[int, int, int]:
+    c = c.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def antialiased_circle(master, diameter: int, fg: str, bg: str, ss: int = 4) -> tk.PhotoImage:
+    """가장자리를 부드럽게 섞은 원 이미지.
+
+    Tk 캔버스의 create_oval은 안티에일리어싱이 없어 작은 원이 울퉁불퉁해 보인다.
+    배경색을 알고 있으므로, 픽셀마다 원이 덮는 비율(ss×ss 샘플)만큼 두 색을 섞어 그린다.
+    """
+    d = max(2, int(diameter))
+    (fr, fg_, fb), (br, bgg, bb) = _hex(fg), _hex(bg)
+    r = d / 2.0
+    r2 = r * r
+    step = 1.0 / ss
+    offs = [(i + 0.5) * step for i in range(ss)]
+    n = ss * ss
+    rows = []
+    for y in range(d):
+        row = []
+        for x in range(d):
+            inside = 0
+            for oy in offs:
+                dy = y + oy - r
+                dy2 = dy * dy
+                for ox in offs:
+                    dx = x + ox - r
+                    if dx * dx + dy2 <= r2:
+                        inside += 1
+            a = inside / n
+            row.append("#%02x%02x%02x" % (
+                round(br + (fr - br) * a), round(bgg + (fg_ - bgg) * a), round(bb + (fb - bb) * a)))
+        rows.append("{" + " ".join(row) + "}")
+    img = tk.PhotoImage(master=master, width=d, height=d)
+    img.put(" ".join(rows))
+    return img
+
+
+def ellipsize_middle(font: tkfont.Font, text: str, width: int) -> str:
+    """주어진 픽셀 폭에 맞게 가운데를 …로 줄인다(경로의 앞뒤가 보이도록)."""
+    if width <= 0 or font.measure(text) <= width:
+        return text
+    lo, hi = 0, len(text)
+    best = "…"
+    while lo <= hi:
+        keep = (lo + hi) // 2
+        head = text[: (keep + 1) // 2]
+        tail = text[len(text) - keep // 2:] if keep // 2 else ""
+        cand = head + "…" + tail
+        if font.measure(cand) <= width:
+            best, lo = cand, keep + 1
+        else:
+            hi = keep - 1
+    return best
+
+
+# ---------------------------------------------------------------------------
+# 툴팁
+# ---------------------------------------------------------------------------
+
+
+class Tooltip:
+    """마우스를 잠시 올려두면 뜨는 작은 설명. text_fn이 빈 문자열을 주면 띄우지 않는다."""
+
+    DELAY_MS = 450
+
+    def __init__(self, widget: tk.Widget, app: "App", text_fn: Callable[[], str]) -> None:
+        self.widget, self.app, self.text_fn = widget, app, text_fn
+        self.tip: Optional[tk.Toplevel] = None
+        self._job: Optional[str] = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+
+    def _schedule(self, _e=None) -> None:
+        self._cancel()
+        self._job = self.widget.after(self.DELAY_MS, self.show)
+
+    def _cancel(self) -> None:
+        if self._job is not None:
+            try:
+                self.widget.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+
+    def show(self) -> None:
+        self._job = None
+        text = self.text_fn()
+        if not text or self.tip is not None:
+            return
+        p = self.app.pal
+        x = self.widget.winfo_rootx() + self.app.px(12)
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + self.app.px(6)
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        tk.Label(
+            tip, text=text, font=self.app.fonts["small"], bg=p["surface"], fg=p["text"],
+            bd=1, relief="solid", padx=self.app.px(8), pady=self.app.px(4),
+            highlightthickness=0,
+        ).pack()
+        tip.wm_geometry(f"+{x}+{y}")
+        self.tip = tip
+
+    def hide(self, _e=None) -> None:
+        self._cancel()
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except tk.TclError:
+                pass
+            self.tip = None
+
+
+# ---------------------------------------------------------------------------
+# 둥근 패널들
+# ---------------------------------------------------------------------------
+
+
+class Panel(tk.Canvas):
+    """배경과 어울리는 둥근 사각형 패널. 크기가 바뀌면 다시 그린다."""
+
+    def __init__(self, master, app: "App", height: int) -> None:
+        super().__init__(master, height=height, highlightthickness=0, bd=0)
+        self.app = app
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    @property
+    def pal(self) -> Dict[str, str]:
+        return self.app.pal
+
+    def s(self, v: float) -> int:
+        return int(round(v * self.app.scale))
+
+    def redraw(self) -> None:
+        self.delete("all")
+        self.configure(bg=self.pal["bg"])
+        w, h = self.winfo_width(), self.winfo_height()
+        if w > 2 and h > 2:
+            self.draw(w, h)
+
+    def draw(self, w: int, h: int) -> None:  # pragma: no cover - 하위 클래스에서 구현
+        pass
+
+
+class Card(Panel):
+    """요약 카드. 개수가 있으면 눌러서 표를 그 종류만 보이게 걸러낼 수 있다.
+
+    상태: 기본 / 마우스 올림(hover) / 선택됨(필터 적용) / 흐림(다른 카드가 선택됨).
+    """
+
+    def __init__(self, master, app: "App", title: str, caption: str, color: str, index: int) -> None:
+        super().__init__(master, app, height=app.px(96))
+        self.title, self.caption, self.color, self.index = title, caption, color, index
+        self.value: Optional[int] = None
+        self.selected = False
+        self.dimmed = False
+        self.hover = False
+        self.bind("<Enter>", self._enter, add="+")
+        self.bind("<Leave>", self._leave, add="+")
+        self.bind("<Button-1>", self._click, add="+")
+        self.tooltip = Tooltip(self, app, self.tooltip_text)
+
+    @property
+    def clickable(self) -> bool:
+        return bool(self.value) and not self.app.busy
+
+    def tooltip_text(self) -> str:
+        if not self.clickable:
+            return ""
+        if self.selected:
+            return "다시 누르면 전체 목록을 봅니다  (Esc)"
+        return f"{self.title}만 표에 표시합니다  (단축키 {self.index})"
+
+    def set(self, value: Optional[int]) -> None:
+        self.value = value
+        self.update_cursor()
+        self.redraw()
+
+    def set_state(self, selected: bool, dimmed: bool) -> None:
+        if (selected, dimmed) != (self.selected, self.dimmed):
+            self.selected, self.dimmed = selected, dimmed
+            self.redraw()
+
+    def update_cursor(self) -> None:
+        self.configure(cursor="hand2" if self.clickable else "")
+
+    def _enter(self, _e=None) -> None:
+        self.hover = True
+        self.update_cursor()
+        self.redraw()
+
+    def _leave(self, _e=None) -> None:
+        self.hover = False
+        self.redraw()
+
+    def _click(self, _e=None) -> None:
+        if self.clickable:
+            self.app.toggle_filter(self.title)
+
+    def draw(self, w: int, h: int) -> None:
+        p, f, s = self.pal, self.app.fonts, self.s
+        active = bool(self.value)
+        accent = p[self.color]
+        hot = self.hover and self.clickable
+        lit = active and (self.selected or not self.dimmed or hot)
+
+        fill = p[self.color + "_bg"] if lit else p["surface"]
+        if self.selected:
+            outline, width = accent, s(2)
+        elif hot:
+            outline, width = accent, 1
+        elif lit:
+            outline, width = accent, 1
+        else:
+            outline, width = p["border"], 1
+        inset = 1 + width // 2
+        round_rect(self, inset, inset, w - 1 - inset, h - 1 - inset, s(8), fill=fill, outline=outline, width=width)
+
+        x = s(16)
+        dot = s(4)
+        cy = s(22)
+        dot_color = accent if lit else p["faint"]
+        self.create_image(x + dot, cy, image=self.app.circle(dot * 2, dot_color, fill))
+        self.create_text(x + dot * 2 + s(8), cy, text=self.title, anchor="w",
+                         font=f["card_title"], fill=p["text"] if lit or not active else p["muted"])
+        if self.selected:
+            self.create_text(w - s(14), cy, text="✓ 보는 중", anchor="e", font=f["small_bold"], fill=accent)
+        elif hot:
+            self.create_text(w - s(14), cy, text="눌러서 보기", anchor="e", font=f["small"], fill=accent)
+
+        if self.value is None:
+            num, num_color = "–", p["faint"]
+        elif not active:
+            num, num_color = "0", p["text"]
+        else:
+            num, num_color = f"{self.value:,}", accent if lit else p["muted"]
+        self.create_text(x, h - s(12), text=num, anchor="sw", font=f["card_num"], fill=num_color)
+        self.create_text(w - s(14), h - s(18), text=self.caption, anchor="se", font=f["small"], fill=p["muted"])
+
+
+class Banner(Panel):
+    """상태 안내 띠: info / success / warn / danger."""
+
+    GLYPH = {"info": "i", "success": "✓", "warn": "!", "danger": "!"}
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, app, height=app.px(64))
+        self.kind, self.title, self.message = "info", "", ""
+
+    def show(self, kind: str, title: str, message: str = "") -> None:
+        self.kind, self.title, self.message = kind, title, message
+        self.redraw()
+
+    def draw(self, w: int, h: int) -> None:
+        p, f = self.pal, self.app.fonts
+        color = p[self.kind]
+        round_rect(self, 1, 1, w - 2, h - 2, self.s(8), fill=p[self.kind + "_bg"], outline=p["border"])
+        r = self.s(12)
+        cx, cy = self.s(18) + r, h // 2
+        self.create_image(cx, cy, image=self.app.circle(r * 2, color, p[self.kind + "_bg"]))
+        self.create_text(cx, cy, text=self.GLYPH[self.kind], font=f["glyph"], fill=p["bg"])
+        tx = cx + r + self.s(14)
+        if self.message:
+            self.create_text(tx, cy - self.s(1), text=self.title, anchor="sw", font=f["strong"], fill=p["text"])
+            self.create_text(tx, cy + self.s(3), text=self.message, anchor="nw", font=f["body"], fill=p["muted"],
+                             width=max(100, w - tx - self.s(16)))
+        else:
+            self.create_text(tx, cy, text=self.title, anchor="w", font=f["strong"], fill=p["text"])
+
+
+class EmptyState(Panel):
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, app, height=app.px(200))
+        self.title = "아직 검사하지 않았습니다"
+        self.message = "USB를 고른 뒤 [검사하기]를 누르면 결과가 여기에 표시됩니다."
+
+    def set_text(self, title: str, message: str) -> None:
+        self.title, self.message = title, message
+        self.redraw()
+
+    def draw(self, w: int, h: int) -> None:
+        p, f = self.pal, self.app.fonts
+        round_rect(self, 1, 1, w - 2, h - 2, self.s(8), fill=p["surface"], outline=p["border"])
+        cy = h // 2
+        img = self.app.icon_image("large")
+        if img is not None:
+            self.create_image(w // 2, cy - self.s(28), image=img)
+            ty = cy + self.s(24)
+        else:
+            ty = cy - self.s(10)
+        self.create_text(w // 2, ty, text=self.title, font=f["strong"], fill=p["text"])
+        self.create_text(w // 2, ty + self.s(24), text=self.message, font=f["body"], fill=p["muted"],
+                         justify="center")
+
+
+PHASE_TEXT = {
+    "walk": ("1 / 3단계", "파일 목록을 읽는 중"),
+    "attrs": ("2 / 3단계", "숨김 속성을 확인하는 중"),
+    "lnk": ("3 / 3단계", "바로가기를 분석하는 중"),
+    "clean": ("", "격리하고 원래대로 되돌리는 중"),
+}
+
+
+class BusyPanel(Panel):
+    """작업 중 화면: 회전 스피너 + 단계 + 진행 막대 + 현재 경로 + 취소."""
+
+    FRAME_MS = 33
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, app, height=app.px(200))
+        self.title = ""
+        self.angle = 0
+        self.slide = 0.0
+        self.running = False
+        self.cancel_btn = ttk.Button(self, text="취소", width=8, cursor="hand2", command=app.cancel_scan)
+        self.show_cancel = False
+
+    def start(self, title: str, cancellable: bool) -> None:
+        self.title = title
+        self.show_cancel = cancellable
+        self.cancel_btn.configure(state="normal", text="취소")
+        if not self.running:
+            self.running = True
+            self._tick()
+
+    def stop(self) -> None:
+        self.running = False
+
+    def _tick(self) -> None:
+        if not self.running or self.app.closed:
+            self.running = False
+            return
+        self.angle = (self.angle - 10) % 360
+        self.slide = (self.slide + 0.012) % 1.0
+        self.redraw()
+        self.after(self.FRAME_MS, self._tick)
+
+    def draw(self, w: int, h: int) -> None:
+        p, f, s = self.pal, self.app.fonts, self.s
+        round_rect(self, 1, 1, w - 2, h - 2, s(8), fill=p["surface"], outline=p["border"])
+        phase, done, total, path = self.app.progress_state
+
+        block = s(48) + s(18) + s(22) + s(20) + s(14) + s(16) + s(14) + s(20) + (s(40) if self.show_cancel else 0)
+        y = max(s(16), (h - block) // 2)
+        cx = w // 2
+
+        r = s(22)
+        cy = y + r
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=p["border"], width=s(4))
+        self.create_arc(cx - r, cy - r, cx + r, cy + r, start=self.angle, extent=100,
+                        style="arc", outline=p["accent"], width=s(4))
+        y = cy + r + s(18)
+
+        self.create_text(cx, y, text=self.title, font=f["title_sm"], fill=p["text"], anchor="n")
+        y += s(30)
+        step, label = PHASE_TEXT.get(phase, ("", "준비 중"))
+        sub = f"{step} · {label}" if step else label
+        self.create_text(cx, y, text=sub, font=f["body"], fill=p["muted"], anchor="n")
+        y += s(30)
+
+        bw = min(s(420), w - s(80))
+        bx = cx - bw // 2
+        bh = s(6)
+        round_rect(self, bx, y, bx + bw, y + bh, bh // 2, fill=p["border"], outline="")
+        if total:
+            frac = max(0.0, min(1.0, done / total))
+            if frac > 0:
+                round_rect(self, bx, y, bx + max(bh, int(bw * frac)), y + bh, bh // 2, fill=p["accent"], outline="")
+            count = f"{done:,} / {total:,}  ({frac * 100:.0f}%)"
+        else:
+            seg = int(bw * 0.28)
+            x0 = bx - seg + int((bw + seg) * self.slide)
+            a, b = max(bx, x0), min(bx + bw, x0 + seg)
+            if b - a > bh:
+                round_rect(self, a, y, b, y + bh, bh // 2, fill=p["accent"], outline="")
+            count = f"{done:,}개 찾음" if phase == "walk" else ""
+        y += bh + s(12)
+        self.create_text(cx, y, text=count, font=f["small"], fill=p["muted"], anchor="n")
+        y += s(22)
+
+        if path is not None:
+            try:
+                shown = str(path.relative_to(self.app.busy_root)) if self.app.busy_root else str(path)
+            except ValueError:
+                shown = str(path)
+            shown = ellipsize_middle(f["small"], shown, w - s(80))
+            self.create_text(cx, y, text=shown, font=f["small"], fill=p["faint"], anchor="n")
+        y += s(28)
+
+        if self.show_cancel:
+            self.create_window(cx, y, window=self.cancel_btn, anchor="n")

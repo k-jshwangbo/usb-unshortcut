@@ -82,6 +82,9 @@ def print_report(report: ScanReport) -> None:
             print(f"    {_rel(p, root)}")
         if len(report.hidden_items) > 20:
             print(f"    ... 외 {len(report.hidden_items) - 20}개")
+    if report.excluded_hidden:
+        print(f"[i] 원래 숨겨진 항목 {len(report.excluded_hidden)}개(desktop.ini, .git 등)는 그대로 둡니다"
+              " (포함하려면 --include-system-hidden)")
     for e in report.errors:
         print(f"[경고] {e}")
     if report.clean:
@@ -168,7 +171,64 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--force", action="store_true", help="시스템 드라이브/홈 폴더도 허용(권장하지 않음)"
         )
+        sp.add_argument(
+            "--include-system-hidden", action="store_true",
+            help="desktop.ini, .git 처럼 원래 숨겨진 항목도 숨김 해제 대상에 포함",
+        )
+        sp.add_argument("--save", metavar="FILE", help="검사 결과를 파일로 저장(.txt 또는 .csv)")
+
+    q = sub.add_parser("quarantine", help="격리된 파일 보기/복원")
+    qsub = q.add_subparsers(dest="qcommand")
+    ql = qsub.add_parser("list", help="격리된 파일 목록")
+    ql.add_argument("path", help="USB 드라이브 경로 (예: E:\\)")
+    qr = qsub.add_parser("restore", help="격리된 파일을 원래 위치로 되돌리기")
+    qr.add_argument("path", help="USB 드라이브 경로 (예: E:\\)")
+    g = qr.add_mutually_exclusive_group(required=True)
+    g.add_argument("--all", action="store_true", help="모두 복원")
+    g.add_argument("-i", "--index", type=int, nargs="+", metavar="N", help="list에 나온 번호")
+    qr.add_argument("-y", "--yes", action="store_true", help="확인 없이 진행")
     return p
+
+
+def run_quarantine(args) -> int:
+    from .quarantine import list_items, restore
+
+    root = Path(args.path)
+    items = list_items(root)
+    if args.qcommand == "list" or args.qcommand is None:
+        if not items:
+            print("격리된 파일이 없습니다.")
+            return 0
+        print(f"\n격리된 파일 ({root})")
+        print("-" * 60)
+        for i, it in enumerate(items, 1):
+            print(f"{i:3}. [{it.when}] {it.original_rel}  - {it.kind_label}"
+                  + (f" ({it.reason})" if it.reason else ""))
+        return 0
+    if args.all:
+        chosen = items
+    else:
+        bad = [n for n in args.index if not 1 <= n <= len(items)]
+        if bad:
+            print(f"없는 번호입니다: {bad} (1~{len(items)})", file=sys.stderr)
+            return 2
+        chosen = [items[n - 1] for n in args.index]
+    if not chosen:
+        print("격리된 파일이 없습니다.")
+        return 0
+    print("복원할 파일:")
+    for it in chosen:
+        print(f"  {it.original_rel}")
+    print("주의: 복원하는 파일이 실제 악성코드일 수 있습니다. 확실할 때만 복원하세요.")
+    if not args.yes and not _confirm("복원할까요?"):
+        print("취소했습니다.")
+        return 0
+    res = restore(chosen)
+    for it, dest in res.restored:
+        print(f"복원: {dest}")
+    for e in res.errors:
+        print(f"[오류] {e}")
+    return 1 if res.errors else 0
 
 
 def main(argv: Optional[List[str]] = None, backend: Optional[AttributeBackend] = None) -> int:
@@ -199,13 +259,23 @@ def main(argv: Optional[List[str]] = None, backend: Optional[AttributeBackend] =
     if not root.is_dir():
         print(f"경로를 찾을 수 없습니다: {root}", file=sys.stderr)
         return 2
+    if args.command == "quarantine":
+        return run_quarantine(args)
     if _is_system_drive(root) and not args.force:
         print("시스템 드라이브/홈 폴더는 기본적으로 거부합니다. --force 로 강제할 수 있습니다.",
               file=sys.stderr)
         return 2
 
-    report = scan(root, backend)
+    report = scan(root, backend, include_normal_hidden=args.include_system_hidden)
     print_report(report)
+    if args.save:
+        from .report import save
+
+        try:
+            save(report, Path(args.save))
+            print(f"결과를 저장했습니다: {args.save}")
+        except OSError as e:
+            print(f"결과 저장 실패: {e}", file=sys.stderr)
     if args.command == "scan" or report.clean:
         return 0
     if not (args.yes or args.dry_run) and not _confirm("\n복구를 진행할까요?"):

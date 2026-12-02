@@ -204,3 +204,49 @@ def test_clean_reports_progress(infected_usb, backend):
     total = len(r.to_quarantine) + len(r.hidden_items) + len(r.containers)
     assert seen[-1] == ("clean", total, total)
     assert all(ph == "clean" for ph, _, _ in seen)
+
+
+def test_normally_hidden_items_are_excluded_by_default(tmp_path, backend):
+    root = tmp_path / "usb"
+    root.mkdir()
+    for name in ("desktop.ini", "Thumbs.db", "~$보고서.docx", "._photo.jpg"):
+        (root / name).write_text("x")
+        backend.hide(root / name)
+    git = root / "project" / ".git"
+    (git / "objects").mkdir(parents=True)
+    backend.hide(git)
+    backend.hide(git / "objects")
+    docs = root / "문서"
+    docs.mkdir()
+    backend.hide(docs)  # 바이러스가 숨긴 사용자 폴더
+
+    r = scan(root, backend)
+    assert [p.name for p in r.hidden_items] == ["문서"]
+    assert len(r.excluded_hidden) == 6
+
+    r2 = scan(root, backend, include_normal_hidden=True)
+    assert len(r2.hidden_items) == 7 and not r2.excluded_hidden
+
+
+def test_hidden_payload_with_office_lock_prefix_still_flagged(tmp_path, backend):
+    # Gamarue 계열은 ~$로 시작하는 숨김 실행 파일을 쓴다: 제외 목록에 걸리면 안 된다
+    root = tmp_path / "usb"
+    root.mkdir()
+    (root / "~$WQKD.FAT32").write_bytes(b"MZ")
+    backend.hide(root / "~$WQKD.FAT32")
+    r = scan(root, backend)
+    assert names(r.payloads) == ["~$WQKD.FAT32"]
+
+
+def test_cli_save_and_quarantine_roundtrip(infected_usb, backend, tmp_path, capsys, monkeypatch):
+    out = tmp_path / "result.csv"
+    assert main(["scan", str(infected_usb), "--force", "--save", str(out)], backend=backend) == 0
+    assert out.read_text(encoding="utf-8-sig").startswith("구분,경로,내용")
+    assert main(["clean", str(infected_usb), "--yes", "--force"], backend=backend) == 0
+    capsys.readouterr()
+    assert main(["quarantine", "list", str(infected_usb)], backend=backend) == 0
+    listing = capsys.readouterr().out
+    assert "문서.lnk" in listing and "  1." in listing
+    assert main(["quarantine", "restore", str(infected_usb), "-i", "99", "-y"], backend=backend) == 2
+    assert main(["quarantine", "restore", str(infected_usb), "--all", "-y"], backend=backend) == 0
+    assert (infected_usb / "문서.lnk").exists()

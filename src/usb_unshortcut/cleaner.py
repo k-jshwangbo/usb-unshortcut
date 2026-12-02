@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from .scanner import ScanReport, describe_oserror
 
 QUARANTINE_DIR = "_usb_unshortcut_quarantine"
 QUARANTINE_SUFFIX = ".quarantined"
+MANIFEST_NAME = "manifest.json"
 
 
 @dataclass
@@ -32,13 +34,13 @@ class CleanResult:
     dry_run: bool = False
 
 
-def _unique(path: Path) -> Path:
+def _unique(path: Path, tag: str = "복구됨") -> Path:
     if not os.path.lexists(path):
         return path
     stem, suffix = path.stem, path.suffix
     i = 1
     while True:
-        cand = path.with_name(f"{stem} (복구됨{'' if i == 1 else ' ' + str(i)}){suffix}")
+        cand = path.with_name(f"{stem} ({tag}{'' if i == 1 else ' ' + str(i)}){suffix}")
         if not os.path.lexists(cand):
             return cand
         i += 1
@@ -66,6 +68,11 @@ def clean(
     qdir = root / QUARANTINE_DIR / stamp
     result.quarantine_dir = qdir
 
+    kinds = {id(f): "lnk" for f in report.malicious_lnks}
+    kinds.update({id(f): "autorun" for f in report.autoruns})
+    kinds.update({id(f): "payload" for f in report.payloads})
+    manifest: List[dict] = []
+
     # 1) 격리
     for f in report.to_quarantine:
         tick(f.path)
@@ -80,6 +87,12 @@ def clean(
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
             result.quarantined.append(src)
+            manifest.append({
+                "original": rel.as_posix(),
+                "stored": dst.relative_to(qdir).as_posix(),
+                "reason": f.reason,
+                "kind": kinds.get(id(f), "payload"),
+            })
         except OSError as e:
             result.errors.append(f"격리 실패: {src} ({describe_oserror(e)})")
 
@@ -125,10 +138,16 @@ def clean(
 
     if not dry_run and result.quarantined:
         try:
+            write_manifest(qdir, {"root": str(root), "time": stamp, "items": manifest})
             _write_log(qdir / "report.txt", report, result)
         except OSError as e:
             result.errors.append(f"기록 파일 작성 실패: {e}")
     return result
+
+
+def write_manifest(qdir: Path, data: dict) -> None:
+    """격리 기록(복원할 때 원래 위치를 찾는 데 쓴다)."""
+    (qdir / MANIFEST_NAME).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _write_log(path: Path, report: ScanReport, result: CleanResult) -> None:
@@ -145,5 +164,6 @@ def _write_log(path: Path, report: ScanReport, result: CleanResult) -> None:
         lines.extend(f"  {e}" for e in result.errors)
     lines.append("")
     lines.append("격리된 파일은 실행되지 않도록 이름 뒤에 .quarantined 가 붙어 있습니다.")
+    lines.append("잘못 격리된 파일은 usb-unshortcut의 [격리 목록]에서 원래 위치로 되돌릴 수 있습니다.")
     lines.append("필요 없으면 이 폴더째 삭제하면 됩니다.")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")

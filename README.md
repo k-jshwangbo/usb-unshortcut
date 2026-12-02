@@ -36,9 +36,26 @@ USB를 꽂았더니 폴더와 파일이 전부 **바로가기(.lnk)** 로 바뀌
 1. [Releases](../../releases) 페이지에서 `usb-unshortcut.exe`를 받습니다.
 2. **감염된 USB가 아닌 곳**(예: 바탕화면)에 저장한 뒤 더블클릭합니다.
 3. **검사할 드라이브**에서 USB를 고르고 **[검사하기]** 를 누릅니다. USB를 나중에 꽂아도 목록에 자동으로 나타납니다.
-4. 결과를 확인한 뒤 **[복구하기]** 를 누릅니다. 악성 파일은 삭제되지 않고 격리 폴더로 옮겨지며, 복구가 끝나면 **[격리 폴더 열기]** 로 확인할 수 있습니다.
+4. 결과를 확인한 뒤 **[복구하기]** 를 누릅니다. 악성 파일은 삭제되지 않고 격리 폴더로 옮겨집니다.
+5. 끝나면 **[USB 안전하게 제거]** 를 누르고 USB를 뺍니다.
 
-오른쪽 위 **테마** 메뉴에서 라이트, 다크, 시스템 설정 따르기 중에 고를 수 있습니다. 고른 테마는 저장되어 다음 실행 때도 유지됩니다(`%APPDATA%\usb-unshortcut\settings.json`). `F5`를 누르면 바로 검사합니다.
+### 편의 기능
+
+| 기능 | 설명 |
+|---|---|
+| **카드로 걸러 보기** | 요약 카드(악성 바로가기 / 의심 파일 / 원본 숨김 폴더 / 숨김 항목)를 누르면 표에 그 종류만 보입니다. 같은 카드를 다시 누르거나 `Esc`를 누르면 전체로 돌아갑니다. 단축키는 `1`~`4`입니다. 필터는 보기만 바꾸고, 복구는 항상 전체 항목에 적용됩니다. |
+| **원래 숨겨진 항목 제외** | `desktop.ini`, `Thumbs.db`, `.git`, 오피스 잠금 파일(`~$문서.docx`) 등 원래 숨겨져 있는 게 정상인 항목은 숨김 해제 대상에서 뺍니다. 설정에서 포함하도록 바꿀 수 있습니다. |
+| **격리 목록 · 복원** | **[격리 목록]** 에서 격리한 파일을 보고, 정상 파일이 잘못 격리됐다면 골라서 원래 위치로 되돌립니다. 같은 이름의 파일이 있으면 덮어쓰지 않고 `(복원됨)`을 붙입니다. |
+| **결과 내보내기** | **[내보내기]** 에서 결과를 클립보드에 복사하거나 텍스트 / CSV(엑셀) 파일로 저장합니다. 전산 담당자에게 전달할 때 쓰세요. |
+| **USB 자동 검사** | 설정에서 켜면 USB를 꽂자마자 검사합니다(기본은 꺼짐, 새 USB를 자동으로 선택만 함). |
+| **USB 안전하게 제거** | 검사·복구 뒤 바로 USB를 안전하게 제거합니다. 실패하면 USB의 파일을 연 창을 닫으라고 안내합니다. |
+| **Windows 보안 열기** | 하단 링크로 Windows 보안의 '바이러스 및 위협 방지'를 바로 열어 PC를 검사할 수 있습니다. |
+| **새 버전 알림** | 시작할 때 GitHub 릴리스를 확인해서 새 버전이 있으면 오른쪽 위에 버튼을 띄웁니다. 이 프로그램이 인터넷에 접속하는 것은 이 기능뿐이며, 설정에서 끌 수 있습니다. |
+| **테마** | **설정 → 테마** 에서 라이트 / 다크 / 시스템 설정 따르기 중에 고릅니다. |
+
+설정은 `%APPDATA%\usb-unshortcut\settings.json`에 저장됩니다. `F5`를 누르면 바로 검사합니다.
+
+![격리 목록](docs/quarantine.png)
 
 명령줄이 필요하면 `usb-unshortcut-cli.exe`를 쓰세요(아래 Python 사용법과 같은 옵션).
 
@@ -53,6 +70,10 @@ usb-unshortcut scan E:\         # 검사만 (아무것도 바꾸지 않음)
 usb-unshortcut clean E:\ -n     # 무엇을 할지 미리 보기 (dry run)
 usb-unshortcut clean E:\        # 확인 후 복구
 usb-unshortcut clean E:\ -y     # 확인 없이 복구
+usb-unshortcut scan E:\ --save result.csv            # 결과를 파일로 저장(.txt / .csv)
+usb-unshortcut scan E:\ --include-system-hidden      # desktop.ini, .git 등도 숨김 해제 대상에 포함
+usb-unshortcut quarantine list E:\                   # 격리된 파일 목록
+usb-unshortcut quarantine restore E:\ -i 1 3         # 목록의 1, 3번을 원래 위치로 복원 (--all: 모두)
 ```
 
 설치하지 않고 실행하려면 `python -m usb_unshortcut scan E:\`처럼 쓸 수 있습니다(`src` 폴더에서 실행).
@@ -103,7 +124,10 @@ pytest
 - `src/usb_unshortcut/scanner.py`: 감염 흔적 탐지(읽기 전용)
 - `src/usb_unshortcut/cleaner.py`: 격리, 숨김 해제, 원본 복원
 - `src/usb_unshortcut/attrs.py`: Windows 파일 속성 처리(ctypes)
-- `src/usb_unshortcut/gui.py`: tkinter GUI([Sun Valley](https://github.com/rdbende/Sun-Valley-ttk-theme) 테마)
+- `src/usb_unshortcut/quarantine.py`: 격리 목록·복원
+- `src/usb_unshortcut/report.py`: 결과 표·텍스트·CSV
+- `src/usb_unshortcut/gui.py`, `widgets.py`, `dialogs.py`: tkinter GUI([Sun Valley](https://github.com/rdbende/Sun-Valley-ttk-theme) 테마)
+- `src/usb_unshortcut/winutil.py`, `update.py`: 안전하게 제거, Windows 보안 열기, 새 버전 확인
 
 ### 릴리스
 
