@@ -132,6 +132,45 @@ def _round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
     return c.create_polygon(pts, smooth=True, **kw)
 
 
+def _hex(c: str) -> Tuple[int, int, int]:
+    c = c.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def antialiased_circle(master, diameter: int, fg: str, bg: str, ss: int = 4) -> tk.PhotoImage:
+    """가장자리를 부드럽게 섞은 원 이미지.
+
+    Tk 캔버스의 create_oval은 안티에일리어싱이 없어 작은 원이 울퉁불퉁해 보인다.
+    배경색을 알고 있으므로, 픽셀마다 원이 덮는 비율(ss×ss 샘플)만큼 두 색을 섞어 그린다.
+    """
+    d = max(2, int(diameter))
+    (fr, fg_, fb), (br, bgg, bb) = _hex(fg), _hex(bg)
+    r = d / 2.0
+    r2 = r * r
+    step = 1.0 / ss
+    offs = [(i + 0.5) * step for i in range(ss)]
+    n = ss * ss
+    rows = []
+    for y in range(d):
+        row = []
+        for x in range(d):
+            inside = 0
+            for oy in offs:
+                dy = y + oy - r
+                dy2 = dy * dy
+                for ox in offs:
+                    dx = x + ox - r
+                    if dx * dx + dy2 <= r2:
+                        inside += 1
+            a = inside / n
+            row.append("#%02x%02x%02x" % (
+                round(br + (fr - br) * a), round(bgg + (fg_ - bgg) * a), round(bb + (fb - bb) * a)))
+        rows.append("{" + " ".join(row) + "}")
+    img = tk.PhotoImage(master=master, width=d, height=d)
+    img.put(" ".join(rows))
+    return img
+
+
 class Panel(tk.Canvas):
     """배경과 어울리는 둥근 사각형 패널. 크기가 바뀌면 다시 그린다."""
 
@@ -178,7 +217,7 @@ class Card(Panel):
         x = self.s(16)
         dot = self.s(4)
         cy = self.s(22)
-        self.create_oval(x, cy - dot, x + dot * 2, cy + dot, fill=accent if active else p["faint"], outline="")
+        self.create_image(x + dot, cy, image=self.app.circle(dot * 2, accent if active else p["faint"], fill))
         self.create_text(x + dot * 2 + self.s(8), cy, text=self.title, anchor="w",
                          font=f["card_title"], fill=p["text"])
         num = "–" if self.value is None else str(self.value)
@@ -207,7 +246,7 @@ class Banner(Panel):
         _round_rect(self, 1, 1, w - 2, h - 2, self.s(8), fill=p[self.kind + "_bg"], outline=p["border"])
         r = self.s(12)
         cx, cy = self.s(18) + r, h // 2
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
+        self.create_image(cx, cy, image=self.app.circle(r * 2, color, p[self.kind + "_bg"]))
         self.create_text(cx, cy, text=self.GLYPH[self.kind], font=f["glyph"], fill=p["bg"])
         tx = cx + r + self.s(14)
         if self.message:
@@ -406,6 +445,12 @@ class App:
         root.after(POLL_MS, self._poll)
 
     # ----------------------------------------------------------- helpers
+    def circle(self, diameter: int, fg: str, bg: str) -> tk.PhotoImage:
+        key = f"circle-{diameter}-{fg}-{bg}"
+        if key not in self._images:
+            self._images[key] = antialiased_circle(self.root, diameter, fg, bg)
+        return self._images[key]  # type: ignore[return-value]
+
     def px(self, v: float) -> int:
         return int(round(v * self.scale))
 
@@ -506,7 +551,7 @@ class App:
         self.subtitle.pack(anchor="w", pady=(self.px(2), 0))
 
         self.theme_btn = ttk.Menubutton(header, text="", cursor="hand2")
-        menu = tk.Menu(self.theme_btn, tearoff=False)
+        menu = tk.Menu(self.theme_btn, tearoff=False, font=self.fonts["body"])
         for key in th.THEME_CHOICES:
             menu.add_radiobutton(label=th.THEME_LABELS[key], value=key, variable=self.theme_choice,
                                  command=self.on_theme_choice)
@@ -524,7 +569,7 @@ class App:
         self.drive_box = ttk.Combobox(bar, textvariable=self.drive_var, width=28, state="readonly",
                                       font=self.fonts["body"])
         self.drive_box.pack(side="left")
-        self.drive_box.bind("<<ComboboxSelected>>", lambda e: self._reset_results())
+        self.drive_box.bind("<<ComboboxSelected>>", self._on_drive_selected)
         self.folder_btn = ttk.Button(bar, text="폴더 선택…", command=self.choose_folder, cursor="hand2")
         self.folder_btn.pack(side="left", padx=(self.px(8), 0))
 
@@ -607,7 +652,40 @@ class App:
             self._apply_ttk_theme()
         self.apply_theme()
 
+    def _on_drive_selected(self, _event=None) -> None:
+        # 읽기 전용 콤보박스가 고른 글자를 파랗게 선택해 두는 것을 없앤다
+        self.drive_box.selection_clear()
+        self.outer.focus_set()
+        self._reset_results()
+
+    def _style_menus(self) -> None:
+        """드롭다운 메뉴와 콤보박스 목록도 같은 글꼴·테마 색으로."""
+        p = self.pal
+        opts = dict(
+            font=self.fonts["body"], background=p["surface"], foreground=p["text"],
+            activebackground=p["info_bg"], activeforeground=p["text"],
+            selectcolor=p["accent"], disabledforeground=p["faint"], relief="flat", borderwidth=1,
+        )
+        try:
+            self.theme_menu.configure(**opts)
+        except tk.TclError:
+            pass
+        r = self.root
+        for k, v in (("font", self.fonts["body"]), ("background", p["surface"]),
+                     ("foreground", p["text"]), ("selectBackground", p["accent"]),
+                     ("selectForeground", p["bg"])):
+            r.option_add(f"*TCombobox*Listbox.{k}", v)
+        # 이미 만들어진 목록(popdown)에도 적용
+        try:
+            lb = r.tk.eval(f"ttk::combobox::PopdownWindow {self.drive_box}") + ".f.l"
+            r.tk.call(lb, "configure", "-font", self.fonts["body"], "-background", p["surface"],
+                      "-foreground", p["text"], "-selectbackground", p["accent"],
+                      "-selectforeground", p["bg"])
+        except tk.TclError:
+            pass
+
     def apply_theme(self) -> None:
+        self._style_menus()
         p = self.pal
         icons = {"system": "◐", "light": "☀", "dark": "☾"}
         choice = self.theme_choice.get()

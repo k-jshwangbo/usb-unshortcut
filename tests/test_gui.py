@@ -191,3 +191,30 @@ def test_ellipsize_middle():
         assert gui.ellipsize_middle(f, "short", 200) == "short"
     finally:
         root.destroy()
+
+
+def test_antialiased_circle_blends_edges():
+    root = _make_root()
+    try:
+        img = gui.antialiased_circle(root, 24, "#005fb8", "#ffffff")
+        assert (img.width(), img.height()) == (24, 24)
+        assert tuple(img.get(12, 12)) == (0x00, 0x5F, 0xB8)  # 가운데는 원 색
+        assert tuple(img.get(0, 0)) == (0xFF, 0xFF, 0xFF)  # 모서리는 배경색
+        # 가장자리에는 섞인 중간색이 많아야 매끄럽다
+        colors = {tuple(img.get(x, y)) for x in range(24) for y in range(24)}
+        assert len(colors) >= 5
+    finally:
+        root.destroy()
+
+
+def test_menus_use_app_font_and_theme(backend):
+    root = _make_root()
+    try:
+        app = gui.App(root, backend, theme_choice="dark", persist=False)
+        assert str(app.theme_menu.cget("font")) == str(app.fonts["body"])
+        assert str(app.theme_menu.cget("background")) == gui.th.PALETTES["dark"]["surface"]
+        app.theme_choice.set("light")
+        app.on_theme_choice()
+        assert str(app.theme_menu.cget("background")) == gui.th.PALETTES["light"]["surface"]
+    finally:
+        root.destroy()
