@@ -1,6 +1,10 @@
 name: Release
 
+# 릴리스 방법(둘 중 하나):
+#  1) Actions 탭 → Release → "Run workflow" (현재 __version__ 으로 태그와 릴리스를 만듦)
+#  2) git tag vX.Y.Z && git push origin vX.Y.Z
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
   release:
@@ -25,12 +29,19 @@ jobs:
         env:
           PYTHONUTF8: "1"
 
-      - name: Check version matches tag
+      - name: Determine tag
+        id: tag
         shell: bash
         run: |
           v=$(python -c "import usb_unshortcut; print(usb_unshortcut.__version__)")
-          tag="${GITHUB_REF_NAME}"
-          test "v$v" = "$tag" || { echo "버전($v)과 태그($tag)가 다릅니다"; exit 1; }
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="v$v"
+          else
+            tag="${GITHUB_REF_NAME}"
+            test "v$v" = "$tag" || { echo "버전($v)과 태그($tag)가 다릅니다"; exit 1; }
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "릴리스 태그: $tag"
 
       - name: Build exe
         run: pyinstaller --onefile --console --name usb-unshortcut --paths src src/usb_unshortcut/__main__.py
@@ -49,12 +60,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          tag="${GITHUB_REF_NAME}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" out/* --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
           else
-            gh release create "$tag" out/* \
-              --title "usb-unshortcut $tag" \
+            gh release create "$TAG" out/* \
+              --target "${GITHUB_SHA}" \
+              --title "usb-unshortcut $TAG" \
               --notes-file RELEASE_NOTES.md
           fi

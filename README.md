@@ -83,7 +83,14 @@ pytest
 - `src/usb_unshortcut/cleaner.py`: 격리, 숨김 해제, 원본 복원
 - `src/usb_unshortcut/attrs.py`: Windows 파일 속성 처리(ctypes)
 
-`v*` 태그를 푸시하면 GitHub Actions가 테스트를 돌린 뒤 Windows exe, wheel, sdist를 빌드해서 릴리스에 첨부합니다.
+### 릴리스
+
+`src/usb_unshortcut/__init__.py`의 `__version__`과 `RELEASE_NOTES.md`를 고친 뒤, 둘 중 한 가지 방법으로 릴리스합니다.
+
+- GitHub **Actions → Release → Run workflow**를 누르면 `v{__version__}` 태그와 릴리스가 만들어집니다.
+- 또는 `git tag vX.Y.Z && git push origin vX.Y.Z`로 태그를 푸시합니다.
+
+두 방법 모두 테스트를 통과한 뒤 Windows exe, wheel, sdist, `SHA256SUMS.txt`를 릴리스에 첨부합니다.
 
 ## 면책
 
