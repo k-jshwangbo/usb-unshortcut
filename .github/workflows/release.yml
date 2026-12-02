@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -27,7 +29,8 @@ jobs:
         shell: bash
         run: |
           v=$(python -c "import usb_unshortcut; print(usb_unshortcut.__version__)")
-          test "v$v" = "${GITHUB_REF_NAME}" || { echo "버전($v)과 태그(${GITHUB_REF_NAME})가 다릅니다"; exit 1; }
+          tag="${GITHUB_REF_NAME}"
+          test "v$v" = "$tag" || { echo "버전($v)과 태그($tag)가 다릅니다"; exit 1; }
 
       - name: Build exe
         run: pyinstaller --onefile --console --name usb-unshortcut --paths src src/usb_unshortcut/__main__.py
@@ -42,11 +45,16 @@ jobs:
           cp dist/usb-unshortcut.exe dist/*.whl dist/*.tar.gz out/
           cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
-      - name: Create GitHub release
+      - name: Create or update GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" out/* \
-            --title "usb-unshortcut ${GITHUB_REF_NAME}" \
-            --notes-file RELEASE_NOTES.md
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+          else
+            gh release create "$tag" out/* \
+              --title "usb-unshortcut $tag" \
+              --notes-file RELEASE_NOTES.md
+          fi
