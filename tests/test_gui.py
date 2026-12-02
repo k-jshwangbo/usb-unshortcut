@@ -148,3 +148,46 @@ def test_gui_cursor_and_header_alignment(infected_usb, backend, monkeypatch):
         assert str(app.scan_btn.cget("cursor")) == "hand2"
     finally:
         root.destroy()
+
+
+def test_gui_busy_view_and_cancel(infected_usb, backend, monkeypatch):
+    import time as _t
+
+    monkeypatch.setattr(gui, "_is_system_drive", lambda p: False)
+    orig_get = backend.get
+
+    def slow_get(path):
+        _t.sleep(0.05)
+        return orig_get(path)
+
+    monkeypatch.setattr(backend, "get", slow_get)
+    root = _make_root()
+    try:
+        app = gui.App(root, backend, theme_choice="light", persist=False)
+        app.drive_var.set(str(infected_usb))
+        app.start_scan()
+        _pump(root, lambda: app.progress_state[0] == "attrs")
+        # 검사 중에는 가운데에 작업 화면이 보이고 취소 버튼이 있다
+        assert app.busy_view.winfo_manager() == "pack"
+        assert app.empty.winfo_manager() == ""
+        assert app.busy_view.running and app.busy_view.show_cancel
+        app.cancel_scan()
+        _pump(root, lambda: not app.busy)
+        assert app.report is None
+        assert app.banner.title == "검사를 취소했습니다"
+        assert app.empty.winfo_manager() == "pack"
+        assert not app.busy_view.running
+    finally:
+        root.destroy()
+
+
+def test_ellipsize_middle():
+    root = _make_root()
+    try:
+        f = gui.tkfont.Font(root=root, size=10)
+        long = "01_todo\\2026.09\\" * 10 + "끝.txt"
+        out = gui.ellipsize_middle(f, long, 200)
+        assert "…" in out and out.endswith(".txt") and f.measure(out) <= 200
+        assert gui.ellipsize_middle(f, "short", 200) == "short"
+    finally:
+        root.destroy()

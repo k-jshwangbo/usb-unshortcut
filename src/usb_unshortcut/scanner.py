@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Set
+from typing import Callable, Dict, Iterator, List, Optional, Set
 
 from .attrs import AttributeBackend
 from .lnk import LnkInfo, LnkParseError, parse_file
@@ -56,6 +56,16 @@ def describe_oserror(e: OSError) -> str:
     if isinstance(e, PermissionError):
         return "접근이 거부되었습니다(백신이 차단했거나 다른 프로그램이 사용 중)"
     return str(e)
+
+
+# 진행 상황 콜백: (단계, 처리한 수, 전체 수 또는 None, 현재 경로)
+# 단계: "walk"(파일 목록) → "attrs"(숨김 속성) → "lnk"(바로가기 분석)
+ProgressFn = Callable[[str, int, Optional[int], Optional[Path]], None]
+SCAN_PHASES = ("walk", "attrs", "lnk")
+
+
+class ScanCancelled(Exception):
+    """진행 콜백에서 던지면 검사를 중단한다."""
 
 
 @dataclass
@@ -173,13 +183,23 @@ def _referenced_payloads(info: LnkInfo, lnk_path: Path, root: Path) -> Set[Path]
     return found
 
 
-def scan(root: Path, backend: AttributeBackend) -> ScanReport:
+def scan(root: Path, backend: AttributeBackend, progress: Optional[ProgressFn] = None) -> ScanReport:
     root = Path(root)
     report = ScanReport(root=root)
-    items = list(_walk(root, report.errors))
+
+    def tick(phase: str, done: int, total: Optional[int], path: Optional[Path]) -> None:
+        if progress is not None:
+            progress(phase, done, total, path)
+
+    items: List[Path] = []
+    for p in _walk(root, report.errors):
+        items.append(p)
+        tick("walk", len(items), None, p)
+    total = len(items)
 
     hidden: Set[Path] = set()
-    for p in items:
+    for i, p in enumerate(items, 1):
+        tick("attrs", i, total, p)
         try:
             if backend.is_hidden(p):
                 hidden.add(p)
@@ -193,8 +213,11 @@ def scan(root: Path, backend: AttributeBackend) -> ScanReport:
     flagged: Dict[Path, str] = {}
 
     # 1) 바로가기
-    for p in items:
-        if p.suffix.lower() != ".lnk" or not p.is_file():
+    lnks = [p for p in items if p.suffix.lower() == ".lnk"]
+    tick("lnk", 0, len(lnks), None)
+    for i, p in enumerate(lnks, 1):
+        tick("lnk", i, len(lnks), p)
+        if not p.is_file():
             continue
         try:
             info = parse_file(p)

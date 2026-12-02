@@ -13,7 +13,7 @@ import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from .attrs import AttributeBackend
 from .scanner import ScanReport, describe_oserror
@@ -49,15 +49,26 @@ def clean(
     backend: AttributeBackend,
     dry_run: bool = False,
     now: Optional[datetime] = None,
+    progress: Optional[Callable[[str, int, Optional[int], Optional[Path]], None]] = None,
 ) -> CleanResult:
+    """progress(단계, 처리한 수, 전체 수, 경로)는 단계 "clean"으로 호출된다."""
     root = report.root
     result = CleanResult(dry_run=dry_run)
+    total = len(report.to_quarantine) + len(report.hidden_items) + len(report.containers)
+    done = 0
+
+    def tick(path: Optional[Path]) -> None:
+        nonlocal done
+        done += 1
+        if progress is not None:
+            progress("clean", min(done, total), total, path)
     stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
     qdir = root / QUARANTINE_DIR / stamp
     result.quarantine_dir = qdir
 
     # 1) 격리
     for f in report.to_quarantine:
+        tick(f.path)
         src = f.path
         rel = src.relative_to(root)
         dst = _unique(qdir / rel.parent / (rel.name + QUARANTINE_SUFFIX))
@@ -74,6 +85,7 @@ def clean(
 
     # 2) 숨김 해제 (깊은 경로부터 처리할 필요는 없지만 결과 출력을 위해 정렬)
     for p in report.hidden_items:
+        tick(p)
         if dry_run:
             result.unhidden.append(p)
             continue
@@ -85,6 +97,7 @@ def clean(
 
     # 3) 보이지 않는 폴더의 원본을 루트로 꺼내기
     for container in report.containers:
+        tick(container)
         if not dry_run and not container.exists():
             continue
         try:

@@ -170,3 +170,37 @@ def test_describe_oserror():
     assert "백신" in describe_oserror(e)
     assert "접근이 거부" in describe_oserror(PermissionError(13, "denied"))
     assert describe_oserror(OSError(2, "nope")) == str(OSError(2, "nope"))
+
+
+def test_scan_reports_progress_in_phase_order(infected_usb, backend):
+    seen = []
+    scan(infected_usb, backend, progress=lambda ph, d, t, p: seen.append((ph, d, t)))
+    phases = [s[0] for s in seen]
+    # 단계는 walk → attrs → lnk 순서로만 진행
+    order = [ph for i, ph in enumerate(phases) if i == 0 or phases[i - 1] != ph]
+    assert order == ["walk", "attrs", "lnk"]
+    total = max(d for ph, d, _ in seen if ph == "walk")
+    assert seen[phases.index("attrs")][2] == total
+    assert ("lnk", 2, 2) in seen
+
+
+def test_scan_can_be_cancelled(infected_usb, backend):
+    import pytest
+
+    from usb_unshortcut.scanner import ScanCancelled
+
+    def stop(ph, d, t, p):
+        if ph == "attrs":
+            raise ScanCancelled()
+
+    with pytest.raises(ScanCancelled):
+        scan(infected_usb, backend, progress=stop)
+
+
+def test_clean_reports_progress(infected_usb, backend):
+    r = scan(infected_usb, backend)
+    seen = []
+    clean(r, backend, dry_run=True, now=NOW, progress=lambda ph, d, t, p: seen.append((ph, d, t)))
+    total = len(r.to_quarantine) + len(r.hidden_items) + len(r.containers)
+    assert seen[-1] == ("clean", total, total)
+    assert all(ph == "clean" for ph, _, _ in seen)

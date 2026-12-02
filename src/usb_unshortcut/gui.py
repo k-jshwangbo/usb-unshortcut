@@ -11,6 +11,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
@@ -22,7 +23,7 @@ from . import theme as th
 from .attrs import AttributeBackend, default_backend
 from .cleaner import CleanResult, clean
 from .cli import _is_system_drive, removable_drives
-from .scanner import ScanReport, is_invisible_name, scan
+from .scanner import ScanCancelled, ScanReport, is_invisible_name, scan
 
 APP_TITLE = "USB Unshortcut"
 APP_ID = "k-jshwangbo.usb-unshortcut"
@@ -241,6 +242,126 @@ class EmptyState(Panel):
         self.create_text(w // 2, ty + self.s(24), text=self.message, font=f["body"], fill=p["muted"])
 
 
+def ellipsize_middle(font: tkfont.Font, text: str, width: int) -> str:
+    """주어진 픽셀 폭에 맞게 가운데를 …로 줄인다(경로의 앞뒤가 보이도록)."""
+    if width <= 0 or font.measure(text) <= width:
+        return text
+    lo, hi = 0, len(text)
+    best = "…"
+    while lo <= hi:
+        keep = (lo + hi) // 2
+        head = text[: (keep + 1) // 2]
+        tail = text[len(text) - keep // 2:] if keep // 2 else ""
+        cand = head + "…" + tail
+        if font.measure(cand) <= width:
+            best, lo = cand, keep + 1
+        else:
+            hi = keep - 1
+    return best
+
+
+PHASE_TEXT = {
+    "walk": ("1 / 3단계", "파일 목록을 읽는 중"),
+    "attrs": ("2 / 3단계", "숨김 속성을 확인하는 중"),
+    "lnk": ("3 / 3단계", "바로가기를 분석하는 중"),
+    "clean": ("", "격리하고 원래대로 되돌리는 중"),
+}
+
+
+class BusyPanel(Panel):
+    """작업 중 화면: 회전 스피너 + 단계 + 진행 막대 + 현재 경로 + 취소."""
+
+    FRAME_MS = 33
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, app, height=app.px(200))
+        self.title = ""
+        self.angle = 0
+        self.slide = 0.0
+        self.running = False
+        self.cancel_btn = ttk.Button(self, text="취소", width=8, cursor="hand2", command=app.cancel_scan)
+        self.show_cancel = False
+
+    def start(self, title: str, cancellable: bool) -> None:
+        self.title = title
+        self.show_cancel = cancellable
+        self.cancel_btn.configure(state="normal", text="취소")
+        if not self.running:
+            self.running = True
+            self._tick()
+
+    def stop(self) -> None:
+        self.running = False
+
+    def _tick(self) -> None:
+        if not self.running:
+            return
+        self.angle = (self.angle - 10) % 360
+        self.slide = (self.slide + 0.012) % 1.0
+        self.redraw()
+        self.after(self.FRAME_MS, self._tick)
+
+    def draw(self, w: int, h: int) -> None:
+        p, f, s = self.pal, self.app.fonts, self.s
+        _round_rect(self, 1, 1, w - 2, h - 2, s(8), fill=p["surface"], outline=p["border"])
+        phase, done, total, path = self.app.progress_state
+
+        # 세로 배치 높이 계산 후 가운데 정렬
+        block = s(48) + s(18) + s(22) + s(20) + s(14) + s(16) + s(14) + s(20) + (s(40) if self.show_cancel else 0)
+        y = max(s(16), (h - block) // 2)
+        cx = w // 2
+
+        # 스피너
+        r = s(22)
+        cy = y + r
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=p["border"], width=s(4))
+        self.create_arc(cx - r, cy - r, cx + r, cy + r, start=self.angle, extent=100,
+                        style="arc", outline=p["accent"], width=s(4))
+        y = cy + r + s(18)
+
+        # 제목 / 단계
+        self.create_text(cx, y, text=self.title, font=f["title_sm"], fill=p["text"], anchor="n")
+        y += s(30)
+        step, label = PHASE_TEXT.get(phase, ("", "준비 중"))
+        sub = f"{step} · {label}" if step else label
+        self.create_text(cx, y, text=sub, font=f["body"], fill=p["muted"], anchor="n")
+        y += s(30)
+
+        # 진행 막대
+        bw = min(s(420), w - s(80))
+        bx = cx - bw // 2
+        bh = s(6)
+        _round_rect(self, bx, y, bx + bw, y + bh, bh // 2, fill=p["border"], outline="")
+        if total:
+            frac = max(0.0, min(1.0, done / total))
+            if frac > 0:
+                _round_rect(self, bx, y, bx + max(bh, int(bw * frac)), y + bh, bh // 2, fill=p["accent"], outline="")
+            count = f"{done:,} / {total:,}  ({frac * 100:.0f}%)"
+        else:
+            seg = int(bw * 0.28)
+            x0 = bx - seg + int((bw + seg) * self.slide)
+            a, b = max(bx, x0), min(bx + bw, x0 + seg)
+            if b - a > bh:
+                _round_rect(self, a, y, b, y + bh, bh // 2, fill=p["accent"], outline="")
+            count = f"{done:,}개 찾음" if phase == "walk" else ""
+        y += bh + s(12)
+        self.create_text(cx, y, text=count, font=f["small"], fill=p["muted"], anchor="n")
+        y += s(22)
+
+        # 현재 경로
+        if path is not None:
+            try:
+                shown = str(path.relative_to(self.app.busy_root)) if self.app.busy_root else str(path)
+            except ValueError:
+                shown = str(path)
+            shown = ellipsize_middle(f["small"], shown, w - s(80))
+            self.create_text(cx, y, text=shown, font=f["small"], fill=p["faint"], anchor="n")
+        y += s(28)
+
+        if self.show_cancel:
+            self.create_window(cx, y, window=self.cancel_btn, anchor="n")
+
+
 # ---------------------------------------------------------------------------
 # 메인 창
 # ---------------------------------------------------------------------------
@@ -258,6 +379,11 @@ class App:
         self._queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._drive_map: Dict[str, str] = {}
         self._images: Dict[str, object] = {}
+        # 백그라운드 작업이 갱신하고 UI가 읽는 진행 상태 (튜플 교체는 원자적)
+        self.progress_state: Tuple[str, int, Optional[int], Optional[Path]] = ("", 0, None, None)
+        self.busy_root: Optional[Path] = None
+        self._cancel = threading.Event()
+        self._busy_since = 0.0
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
 
         settings = th.load_settings() if persist else {}
@@ -321,6 +447,7 @@ class App:
 
         self.fonts = {
             "title": F(17, "bold"),
+            "title_sm": F(13, "bold"),
             "subtitle": F(10),
             "body": F(10),
             "strong": F(10, "bold"),
@@ -429,12 +556,12 @@ class App:
         )
         self.footer_note.pack(side="left")
         self.open_btn = ttk.Button(footer, text="격리 폴더 열기", command=self.open_quarantine, cursor="hand2")
-        self.progress = ttk.Progressbar(footer, mode="indeterminate", length=self.px(160))
 
         # 결과 영역: 빈 상태 ↔ 표
         self.result_area = ttk.Frame(self.outer)
         self.result_area.pack(fill="both", expand=True)
         self.empty = EmptyState(self.result_area, self)
+        self.busy_view = BusyPanel(self.result_area, self)
         self.table = ttk.Frame(self.result_area)
         cols = ("kind", "path", "reason")
         self.tree = ttk.Treeview(self.table, columns=cols, show="headings", selectmode="browse", height=6)
@@ -451,13 +578,18 @@ class App:
         sb.pack(side="right", fill="y")
         self._show_empty(True)
 
+    def _show_view(self, name: str) -> None:
+        """결과 영역에 empty / table / busy 중 하나만 보인다."""
+        views = {"empty": self.empty, "table": self.table, "busy": self.busy_view}
+        for key, w in views.items():
+            if key != name:
+                w.pack_forget()
+        views[name].pack(fill="both", expand=True)
+        if name != "busy":
+            self.busy_view.stop()
+
     def _show_empty(self, empty: bool) -> None:
-        if empty:
-            self.table.pack_forget()
-            self.empty.pack(fill="both", expand=True)
-        else:
-            self.empty.pack_forget()
-            self.table.pack(fill="both", expand=True)
+        self._show_view("empty" if empty else "table")
 
     # ------------------------------------------------------------- theme
     def on_theme_choice(self) -> None:
@@ -486,7 +618,7 @@ class App:
         self.tree.tag_configure("bad", foreground=p["danger"])
         self.tree.tag_configure("warn", foreground=p["warn"])
         self.tree.tag_configure("info", foreground=p["text"])
-        for w in (self.banner, self.empty, *self.cards.values()):
+        for w in (self.banner, self.empty, self.busy_view, *self.cards.values()):
             w.redraw()
         self._emphasize(self.clean_btn if self._needs_clean() else self.scan_btn)
         th.set_title_bar_dark(self.root, self.mode == "dark")
@@ -551,27 +683,53 @@ class App:
         for b in (self.scan_btn, self.clean_btn):
             b.configure(style="Accent.TButton" if b is btn else "TButton")
 
-    def _set_busy(self, busy: bool, title: str = "") -> None:
+    def _set_busy(self, busy: bool, title: str = "", root: Optional[Path] = None,
+                  cancellable: bool = False, banner: str = "작업 중입니다") -> None:
         self.busy = busy
         state = "disabled" if busy else "normal"
         for b in (self.scan_btn, self.folder_btn, self.theme_btn):
             self._btn_state(b, state)
         self.drive_box.configure(state="disabled" if busy else "readonly")
         if busy:
+            self._busy_since = time.monotonic()
+            self._cancel.clear()
+            self.busy_root = root
+            self.progress_state = ("", 0, None, None)
             self._btn_state(self.clean_btn, "disabled")
             self.open_btn.pack_forget()
-            self.progress.pack(side="right")
-            self.progress.start(12)
-            self.banner.show("info", title, "잠시만 기다려 주세요.")
+            self.banner.show("info", banner, "끝날 때까지 USB를 뽑지 마세요.")
+            self._show_view("busy")
+            self.busy_view.start(title, cancellable)
         else:
-            self.progress.stop()
-            self.progress.pack_forget()
+            self.busy_view.stop()
+
+    def _on_progress(self, phase: str, done: int, total: Optional[int], path: Optional[Path]) -> None:
+        """작업 스레드에서 호출된다. 상태만 바꾸고 그리기는 UI 스레드가 한다."""
+        if self._cancel.is_set():
+            raise ScanCancelled()
+        self.progress_state = (phase, done, total, path)
+
+    def cancel_scan(self) -> None:
+        if self.busy:
+            self._cancel.set()
+            self.busy_view.cancel_btn.configure(state="disabled", text="취소 중…")
+
+    MIN_BUSY_S = 0.6  # 너무 빨리 끝나도 화면이 번쩍이지 않게 최소한 보여줌
+
+    def _finish_later(self, fn: Callable[[], None]) -> None:
+        wait = self.MIN_BUSY_S - (time.monotonic() - self._busy_since)
+        if wait > 0:
+            self.root.after(int(wait * 1000), fn)
+        else:
+            fn()
 
     def _run_bg(self, work: Callable[[], object], done: Callable[[object], None]) -> None:
         def runner() -> None:
             try:
                 res = work()
-                self._queue.put(lambda: done(res))
+                self._queue.put(lambda: self._finish_later(lambda: done(res)))
+            except ScanCancelled:
+                self._queue.put(lambda: self._finish_later(self._on_cancelled))
             except Exception as e:  # pragma: no cover
                 err = e
                 self._queue.put(lambda: self._on_error(err))
@@ -586,8 +744,14 @@ class App:
             pass
         self.root.after(50, self._drain_queue)
 
+    def _on_cancelled(self) -> None:
+        self._set_busy(False)
+        self._reset_results()
+        self.banner.show("info", "검사를 취소했습니다", "다시 하려면 [검사하기]를 누르세요.")
+
     def _on_error(self, e: Exception) -> None:
         self._set_busy(False)
+        self._show_view("empty")
         self.banner.show("danger", "오류가 발생했습니다", str(e))
         messagebox.showerror(APP_TITLE, f"작업 중 오류가 발생했습니다.\n\n{e}")
 
@@ -613,8 +777,8 @@ class App:
         if path is None:
             return
         self._reset_results()
-        self._set_busy(True, f"{path} 검사 중…")
-        self._run_bg(lambda: scan(path, self.backend), self._on_scanned)
+        self._set_busy(True, f"{path} 검사 중", root=path, cancellable=True, banner="검사 중입니다")
+        self._run_bg(lambda: scan(path, self.backend, progress=self._on_progress), self._on_scanned)
 
     def _on_scanned(self, report: object) -> None:
         assert isinstance(report, ScanReport)
@@ -660,10 +824,12 @@ class App:
         )
         if not messagebox.askyesno(APP_TITLE, msg):
             return
-        self._set_busy(True, "복구 중…")
+        self._set_busy(True, f"{report.root} 복구 중", root=report.root, cancellable=False,
+                       banner="복구 중입니다")
 
         def work():
-            res = clean(report, self.backend)
+            # 복구는 중간에 멈추면 반쯤 바뀐 상태가 되므로 취소를 받지 않는다
+            res = clean(report, self.backend, progress=lambda *a: setattr(self, "progress_state", a))
             return res, scan(report.root, self.backend)
 
         self._run_bg(work, self._on_cleaned)
