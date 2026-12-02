@@ -25,11 +25,16 @@ USB를 꽂았더니 폴더와 파일이 전부 **바로가기(.lnk)** 로 바뀌
 
 ## 사용법
 
-### 실행파일(.exe)로 쓰기 (Python 필요 없음)
+![usb-unshortcut 화면](docs/screenshot.png)
+
+### 프로그램으로 쓰기 (Python 필요 없음)
 
 1. [Releases](../../releases) 페이지에서 `usb-unshortcut.exe`를 받습니다.
 2. **감염된 USB가 아닌 곳**(예: 바탕화면)에 저장한 뒤 더블클릭합니다.
-3. 이동식 드라이브 목록이 나오면 번호를 고르고, 검사 결과를 확인한 다음 `y`를 입력하면 복구가 진행됩니다.
+3. **검사할 드라이브**에서 USB를 고르고 **[검사하기]** 를 누릅니다. USB를 나중에 꽂아도 목록에 자동으로 나타납니다.
+4. 결과를 확인한 뒤 **[복구하기]** 를 누릅니다. 악성 파일은 삭제되지 않고 격리 폴더로 옮겨지며, 복구가 끝나면 **[격리 폴더 열기]** 로 확인할 수 있습니다.
+
+명령줄이 필요하면 `usb-unshortcut-cli.exe`를 쓰세요(아래 Python 사용법과 같은 옵션).
 
 > PyInstaller로 만든 exe는 일부 백신에서 오탐될 수 있습니다. 걱정되면 아래 Python 방식으로 실행하거나, 릴리스에 있는 `SHA256SUMS.txt`로 파일이 변조되지 않았는지 확인하세요.
 
@@ -37,6 +42,7 @@ USB를 꽂았더니 폴더와 파일이 전부 **바로가기(.lnk)** 로 바뀌
 
 ```bash
 pip install git+https://github.com/k-jshwangbo/usb-unshortcut   # 또는 릴리스의 .whl 파일
+usb-unshortcut                  # 인자 없이 실행하면 GUI
 usb-unshortcut scan E:\         # 검사만 (아무것도 바꾸지 않음)
 usb-unshortcut clean E:\ -n     # 무엇을 할지 미리 보기 (dry run)
 usb-unshortcut clean E:\        # 확인 후 복구
@@ -82,6 +88,7 @@ pytest
 - `src/usb_unshortcut/scanner.py`: 감염 흔적 탐지(읽기 전용)
 - `src/usb_unshortcut/cleaner.py`: 격리, 숨김 해제, 원본 복원
 - `src/usb_unshortcut/attrs.py`: Windows 파일 속성 처리(ctypes)
+- `src/usb_unshortcut/gui.py`: tkinter GUI([Sun Valley](https://github.com/rdbende/Sun-Valley-ttk-theme) 테마)
 
 ### 릴리스
 
@@ -90,7 +97,9 @@ pytest
 - GitHub **Actions → Release → Run workflow**를 누르면 `v{__version__}` 태그와 릴리스가 만들어집니다.
 - 또는 `git tag vX.Y.Z && git push origin vX.Y.Z`로 태그를 푸시합니다.
 
-두 방법 모두 테스트를 통과한 뒤 Windows exe, wheel, sdist, `SHA256SUMS.txt`를 릴리스에 첨부합니다.
+두 방법 모두 테스트를 통과한 뒤 `usb-unshortcut.exe`(GUI), `usb-unshortcut-cli.exe`, wheel, sdist, `SHA256SUMS.txt`를 릴리스에 첨부합니다.
+
+main에 푸시할 때마다 CI가 exe도 빌드하므로, 릴리스 전에 Actions 실행 결과의 **Artifacts**에서 받아 시험해 볼 수 있습니다.
 
 ## 면책
 

@@ -43,8 +43,10 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "릴리스 태그: $tag"
 
-      - name: Build exe
-        run: pyinstaller --onefile --console --name usb-unshortcut --paths src src/usb_unshortcut/__main__.py
+      - name: Build exe (GUI + CLI)
+        run: |
+          pyinstaller --onefile --windowed --name usb-unshortcut --paths src --collect-data sv_ttk packaging/gui_entry.py
+          pyinstaller --onefile --console --name usb-unshortcut-cli --paths src --collect-data sv_ttk packaging/cli_entry.py
 
       - name: Build wheel/sdist
         run: python -m build
@@ -53,7 +55,7 @@ jobs:
         shell: bash
         run: |
           mkdir out
-          cp dist/usb-unshortcut.exe dist/*.whl dist/*.tar.gz out/
+          cp dist/usb-unshortcut.exe dist/usb-unshortcut-cli.exe dist/*.whl dist/*.tar.gz out/
           cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: Create or update GitHub release

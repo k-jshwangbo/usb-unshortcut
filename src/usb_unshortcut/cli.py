@@ -176,11 +176,20 @@ def main(argv: Optional[List[str]] = None, backend: Optional[AttributeBackend] =
     backend = backend or default_backend()
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
+        # 인자 없이 실행하면 GUI. tkinter가 없는 환경이면 콘솔 대화형 모드.
+        try:
+            from .gui import main as gui_main
+        except ImportError:
+            gui_main = None
+        if gui_main is not None:
+            return gui_main(backend)
         try:
             return interactive(backend)
         finally:
             if getattr(sys, "frozen", False):
                 input("\nEnter 키를 누르면 종료합니다...")
+    if argv == ["--console"]:
+        return interactive(backend)
 
     args = build_parser().parse_args(argv)
     if not args.command:

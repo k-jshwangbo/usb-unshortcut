@@ -14,15 +14,21 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: Microsoft :: Windows",
     "Environment :: Console",
+    "Environment :: Win32 (MS Windows)",
     "Topic :: Security",
     "Topic :: System :: Recovery Tools",
 ]
+
+dependencies = ["sv-ttk>=2.6"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 
 [project.scripts]
 usb-unshortcut = "usb_unshortcut.cli:main"
+
+[project.gui-scripts]
+usb-unshortcut-gui = "usb_unshortcut.gui:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "usb_unshortcut.__version__" }

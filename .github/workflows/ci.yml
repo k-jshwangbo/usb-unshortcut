@@ -22,3 +22,23 @@ jobs:
       - run: python -m pytest -v
         env:
           PYTHONUTF8: "1"
+
+  build-exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e . pyinstaller
+      - name: Build exe (GUI + CLI)
+        run: |
+          pyinstaller --onefile --windowed --name usb-unshortcut --paths src --collect-data sv_ttk packaging/gui_entry.py
+          pyinstaller --onefile --console --name usb-unshortcut-cli --paths src --collect-data sv_ttk packaging/cli_entry.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usb-unshortcut-windows
+          path: |
+            dist/usb-unshortcut.exe
+            dist/usb-unshortcut-cli.exe
