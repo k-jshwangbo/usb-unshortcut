@@ -46,6 +46,18 @@ PAYLOAD_RE = re.compile(
 )
 
 
+def describe_oserror(e: OSError) -> str:
+    """백신 차단 등 흔한 OS 오류를 사람이 이해하기 쉬운 문장으로."""
+    winerror = getattr(e, "winerror", None)
+    if winerror == 225:  # ERROR_VIRUS_INFECTED
+        return "백신이 이 파일을 바이러스로 차단했습니다(Windows 보안 > 보호 기록 확인)"
+    if winerror == 226:  # ERROR_VIRUS_DELETED
+        return "백신이 이 파일을 바이러스로 판단해 삭제했습니다"
+    if isinstance(e, PermissionError):
+        return "접근이 거부되었습니다(백신이 차단했거나 다른 프로그램이 사용 중)"
+    return str(e)
+
+
 @dataclass
 class Finding:
     path: Path
@@ -186,8 +198,11 @@ def scan(root: Path, backend: AttributeBackend) -> ScanReport:
             continue
         try:
             info = parse_file(p)
-        except (LnkParseError, OSError) as e:
+        except LnkParseError as e:
             report.errors.append(f"바로가기 분석 실패: {p} ({e})")
+            continue
+        except OSError as e:
+            report.errors.append(f"바로가기를 읽을 수 없음: {p} ({describe_oserror(e)})")
             continue
         sibling = p.stem.lower() in hidden_names.get(p.parent, set())
         reason = classify_lnk(info, sibling)

@@ -383,6 +383,8 @@ class App:
         for key in th.THEME_CHOICES:
             menu.add_radiobutton(label=th.THEME_LABELS[key], value=key, variable=self.theme_choice,
                                  command=self.on_theme_choice)
+        menu.add_separator()
+        menu.add_command(label="정보…", command=self.show_about)
         self.theme_btn["menu"] = menu
         self.theme_menu = menu
         self.theme_btn.pack(side="right", anchor="n")
@@ -680,6 +682,16 @@ class App:
             self._show_empty(True)
             self.empty.set_text("복구를 마쳤습니다", "격리된 파일은 [격리 폴더 열기]로 확인할 수 있습니다.")
             self.banner.show("success", "복구 완료", summary)
+
+    def show_about(self) -> None:
+        messagebox.showinfo(
+            APP_TITLE,
+            f"{APP_TITLE} {__version__}\n"
+            "USB 바로가기 바이러스 복구 도구\n\n"
+            "https://github.com/k-jshwangbo/usb-unshortcut\n\n"
+            "아이콘: Pen drive icons created by Magnific - Flaticon\n"
+            "https://www.flaticon.com/free-icons/pen-drive",
+        )
 
     def open_quarantine(self) -> None:
         if self.result and self.result.quarantine_dir:

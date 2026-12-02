@@ -46,4 +46,12 @@ def infected_usb(tmp_path: Path, backend: MemoryBackend):
 
     # 정상 파일
     (root / "readme.txt").write_text("hello")
+
+    # 이 가짜 감염 USB는 실제 바이러스와 모양이 같아서, 로컬 백신(Windows Defender 등)이
+    # 테스트용 바로가기를 차단하거나 지울 수 있다. 그 경우 실패 대신 이유를 밝히고 건너뛴다.
+    for lnk in ("문서.lnk", "photo.jpg.lnk"):
+        try:
+            (root / lnk).read_bytes()
+        except OSError as e:
+            pytest.skip(f"백신이 테스트용 가짜 바로가기({lnk})를 차단했습니다: {e}")
     return root

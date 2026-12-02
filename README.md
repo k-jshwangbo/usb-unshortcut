@@ -81,6 +81,15 @@ usb-unshortcut clean E:\ -y     # 확인 없이 복구
 - 격리 폴더 `_usb_unshortcut_quarantine/`에는 무엇을 옮겼는지 정리한 `report.txt`가 들어 있습니다. 확인했다면 폴더째 삭제해도 됩니다.
 - **USB를 꽂았던 PC를 백신으로 검사**하세요. PC가 감염된 상태라면 USB를 다시 꽂는 순간 재감염됩니다.
 
+## 직접 빌드하기
+
+Python 3.10 이상이 설치된 Windows에서 저장소 폴더의 `scripts\build.bat`를 더블클릭하세요. 끝나면 `dist\` 폴더에 두 파일이 생깁니다.
+
+- `usb-unshortcut.exe`: GUI
+- `usb-unshortcut-cli.exe`: 명령줄
+
+빌드하지 않고 받으려면, GitHub의 **Actions → CI**에서 최신 실행을 열고 아래쪽 **Artifacts**의 `usb-unshortcut-windows`를 받으면 됩니다. `main`에 푸시할 때마다 새로 빌드됩니다.
+
 ## 개발
 
 ```bash
@@ -107,6 +116,8 @@ pytest
 
 main에 푸시할 때마다 CI가 exe도 빌드하므로, 릴리스 전에 Actions 실행 결과의 **Artifacts**에서 받아 시험해 볼 수 있습니다.
 
+> 로컬에서 `pytest`를 돌리면 Windows Defender가 테스트용 가짜 바로가기를 진짜 바이러스로 보고 차단할 수 있습니다. 이때 해당 테스트는 실패하지 않고 이유를 밝히며 건너뜁니다(`pytest -rs`로 확인).
+
 ## 면책
 
 이 도구는 있는 그대로(AS IS) 제공됩니다. 중요한 데이터는 복구 전에 다른 곳에 백업해 두세요. 이 도구는 백신을 대신하지 않습니다.
@@ -114,3 +125,5 @@ main에 푸시할 때마다 CI가 exe도 빌드하므로, 릴리스 전에 Actio
 ## 라이선스
 
 MIT
+
+아이콘: [Pen drive icons created by Magnific - Flaticon](https://www.flaticon.com/free-icons/pen-drive) ([원본](https://www.flaticon.com/free-icon/pen-drive_15190634), Flaticon License, 출처 표기 필요)

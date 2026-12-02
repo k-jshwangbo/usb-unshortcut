@@ -160,3 +160,13 @@ def test_cli_refuses_system_drive(infected_usb, backend, monkeypatch):
     monkeypatch.setattr(cli, "_is_system_drive", lambda p: True)
     assert main(["clean", str(infected_usb), "--yes"], backend=backend) == 2
     assert (infected_usb / "autorun.inf").exists()
+
+
+def test_describe_oserror():
+    from usb_unshortcut.scanner import describe_oserror
+
+    e = OSError(22, "x")
+    e.winerror = 225
+    assert "백신" in describe_oserror(e)
+    assert "접근이 거부" in describe_oserror(PermissionError(13, "denied"))
+    assert describe_oserror(OSError(2, "nope")) == str(OSError(2, "nope"))

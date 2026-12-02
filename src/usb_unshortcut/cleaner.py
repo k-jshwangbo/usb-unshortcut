@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .attrs import AttributeBackend
-from .scanner import ScanReport
+from .scanner import ScanReport, describe_oserror
 
 QUARANTINE_DIR = "_usb_unshortcut_quarantine"
 QUARANTINE_SUFFIX = ".quarantined"
@@ -70,7 +70,7 @@ def clean(
             shutil.move(str(src), str(dst))
             result.quarantined.append(src)
         except OSError as e:
-            result.errors.append(f"격리 실패: {src} ({e})")
+            result.errors.append(f"격리 실패: {src} ({describe_oserror(e)})")
 
     # 2) 숨김 해제 (깊은 경로부터 처리할 필요는 없지만 결과 출력을 위해 정렬)
     for p in report.hidden_items:
