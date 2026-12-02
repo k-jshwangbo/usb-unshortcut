@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "usb-unshortcut"
+dynamic = ["version"]
+description = "USB 바로가기 바이러스(Shortcut virus)로 숨겨진 파일을 복구하는 도구"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["usb", "shortcut virus", "autorun", "malware", "recovery", "windows"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Environment :: Console",
+    "Topic :: Security",
+    "Topic :: System :: Recovery Tools",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+usb-unshortcut = "usb_unshortcut.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "usb_unshortcut.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

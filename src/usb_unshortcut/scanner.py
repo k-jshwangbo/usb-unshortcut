@@ -1,0 +1,231 @@
+"""USB 드라이브를 검사해 바로가기 바이러스의 흔적을 찾는다(읽기 전용)."""
+
+from __future__ import annotations
+
+import os
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterator, List, Optional, Set
+
+from .attrs import AttributeBackend
+from .lnk import LnkInfo, LnkParseError, parse_file
+
+# 드라이브 루트의 시스템 폴더: 손대지 않는다
+PROTECTED_NAMES = {
+    "system volume information",
+    "$recycle.bin",
+    "recycler",
+    "recycled",
+    "_usb_unshortcut_quarantine",
+}
+
+INTERPRETERS = (
+    "cmd.exe",
+    "cmd /c",
+    "cmd /k",
+    "wscript",
+    "cscript",
+    "powershell",
+    "pwsh",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "conhost",
+)
+
+# 루트에 있으면 무조건 의심
+ALWAYS_SUSPICIOUS_EXT = {".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".hta", ".scr", ".pif"}
+# 루트에서 숨김 상태이거나 악성 바로가기가 가리킬 때만 의심
+HIDDEN_SUSPICIOUS_EXT = {".js", ".exe", ".dll", ".bat", ".cmd", ".ps1", ".com", ".fat32"}
+
+PAYLOAD_RE = re.compile(
+    r"""([^\s"'&|<>,;=()]+?\.(?:vbs|vbe|js|jse|wsf|wsh|hta|bat|cmd|ps1|scr|pif|com|exe|dll|fat32))\b""",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class Finding:
+    path: Path
+    reason: str
+
+
+@dataclass
+class ScanReport:
+    root: Path
+    malicious_lnks: List[Finding] = field(default_factory=list)
+    autoruns: List[Finding] = field(default_factory=list)
+    payloads: List[Finding] = field(default_factory=list)
+    hidden_items: List[Path] = field(default_factory=list)
+    containers: List[Path] = field(default_factory=list)
+    errors: List[str] = field(default_factory=list)
+
+    @property
+    def to_quarantine(self) -> List[Finding]:
+        return [*self.malicious_lnks, *self.autoruns, *self.payloads]
+
+    @property
+    def infected(self) -> bool:
+        return bool(self.to_quarantine or self.containers)
+
+    @property
+    def clean(self) -> bool:
+        return not (self.infected or self.hidden_items)
+
+
+def is_invisible_name(name: str) -> bool:
+    """공백/보이지 않는 문자로만 된 이름인지(바이러스가 원본을 숨기는 폴더)."""
+    if not name:
+        return False
+    for ch in name:
+        cat = unicodedata.category(ch)
+        if cat in ("Zs", "Cf", "Co", "Cc", "Zl", "Zp"):
+            continue
+        if ch in "\u3164\u115f\u1160\u2800":  # 한글 채움 문자, 점자 공백
+            continue
+        return False
+    return True
+
+
+def _is_protected(path: Path, root: Path) -> bool:
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        return True
+    return bool(rel.parts) and rel.parts[0].lower() in PROTECTED_NAMES
+
+
+def _walk(root: Path, errors: List[str]) -> Iterator[Path]:
+    """보호 폴더를 건너뛰며 모든 항목을 돌려준다. 심볼릭 링크는 따라가지 않는다."""
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as e:
+            errors.append(f"폴더를 읽을 수 없음: {d} ({e})")
+            continue
+        for e in entries:
+            p = Path(e.path)
+            if d == root and e.name.lower() in PROTECTED_NAMES:
+                continue
+            yield p
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(p)
+            except OSError:
+                pass
+
+
+def classify_lnk(info: LnkInfo, hidden_sibling: bool) -> Optional[str]:
+    """악성 바로가기면 이유 문자열, 아니면 None."""
+    text = info.all_text()
+    hits = [i for i in INTERPRETERS if i in text]
+    if hits:
+        return f"명령 해석기 실행 ({', '.join(sorted(set(hits)))})"
+    if hidden_sibling:
+        return "숨겨진 원본과 같은 이름의 가짜 바로가기"
+    target = (info.target or "").lower()
+    for ext in ALWAYS_SUSPICIOUS_EXT | {".js", ".bat", ".cmd", ".ps1"}:
+        if target.endswith(ext):
+            return f"스크립트 파일을 실행 ({ext})"
+    return None
+
+
+def _referenced_payloads(info: LnkInfo, lnk_path: Path, root: Path) -> Set[Path]:
+    """바로가기 인자/대상에서 드라이브 안의 실행 파일을 찾는다."""
+    text_parts = [info.arguments or "", info.relative_path or "", info.target or ""]
+    found: Set[Path] = set()
+    for part in text_parts:
+        for m in PAYLOAD_RE.finditer(part):
+            token = m.group(1).replace("/", "\\")
+            # %cd%\x.vbs, .\x.vbs, E:\x.vbs 등에서 드라이브 내 상대 경로를 추출
+            token = re.sub(r"^%[^%]+%\\?", "", token)
+            token = re.sub(r"^[a-zA-Z]:\\", "", token)
+            token = token.lstrip(".\\")
+            if not token:
+                continue
+            rel = Path(*token.split("\\"))
+            for base in (lnk_path.parent, root):
+                cand = base / rel
+                if cand.is_file() and not _is_protected(cand, root):
+                    try:
+                        cand.resolve().relative_to(root.resolve())
+                    except ValueError:
+                        continue
+                    found.add(cand)
+                    break
+    return found
+
+
+def scan(root: Path, backend: AttributeBackend) -> ScanReport:
+    root = Path(root)
+    report = ScanReport(root=root)
+    items = list(_walk(root, report.errors))
+
+    hidden: Set[Path] = set()
+    for p in items:
+        try:
+            if backend.is_hidden(p):
+                hidden.add(p)
+        except OSError as e:
+            report.errors.append(f"속성 확인 실패: {p} ({e})")
+
+    hidden_names: Dict[Path, Set[str]] = {}
+    for h in hidden:
+        hidden_names.setdefault(h.parent, set()).add(h.name.lower())
+
+    flagged: Dict[Path, str] = {}
+
+    # 1) 바로가기
+    for p in items:
+        if p.suffix.lower() != ".lnk" or not p.is_file():
+            continue
+        try:
+            info = parse_file(p)
+        except (LnkParseError, OSError) as e:
+            report.errors.append(f"바로가기 분석 실패: {p} ({e})")
+            continue
+        sibling = p.stem.lower() in hidden_names.get(p.parent, set())
+        reason = classify_lnk(info, sibling)
+        if reason:
+            report.malicious_lnks.append(Finding(p, reason))
+            flagged[p] = reason
+            for payload in _referenced_payloads(info, p, root):
+                if payload not in flagged:
+                    flagged[payload] = f"악성 바로가기가 실행하는 파일 ({p.name})"
+                    report.payloads.append(Finding(payload, flagged[payload]))
+
+    # 2) autorun.inf (폴더로 된 'autorun.inf'는 백신이 만든 예방용이므로 제외)
+    for p in items:
+        if p.parent == root and p.name.lower() == "autorun.inf" and p.is_file():
+            report.autoruns.append(Finding(p, "자동 실행 설정 파일"))
+            flagged[p] = "autorun"
+
+    # 3) 루트(및 숨김 컨테이너 폴더)의 의심 실행 파일
+    containers = [
+        p for p in items if p.parent == root and p.is_dir() and is_invisible_name(p.name)
+    ]
+    report.containers = containers
+    scan_dirs = {root, *containers}
+    for p in items:
+        if p in flagged or p.parent not in scan_dirs or not p.is_file():
+            continue
+        ext = p.suffix.lower()
+        if ext in ALWAYS_SUSPICIOUS_EXT:
+            reason = f"루트의 스크립트 파일 ({ext})"
+        elif ext in HIDDEN_SUSPICIOUS_EXT and p in hidden:
+            reason = f"숨겨진 실행 파일 ({ext})"
+        elif p.parent in containers and p.name.lower() == "desktop.ini":
+            reason = "숨김 폴더 위장용 desktop.ini"
+        else:
+            continue
+        report.payloads.append(Finding(p, reason))
+        flagged[p] = reason
+
+    # 4) 숨김 해제 대상(격리 대상 제외)
+    report.hidden_items = sorted(p for p in hidden if p not in flagged)
+    return report

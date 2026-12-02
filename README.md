@@ -1,0 +1,94 @@
+# usb-unshortcut
+
+USB를 꽂았더니 폴더와 파일이 전부 **바로가기(.lnk)** 로 바뀌고 원본은 보이지 않을 때, 숨겨진 원본을 되찾고 악성 파일을 격리하는 도구입니다.
+
+흔히 **"바로가기 바이러스(Shortcut virus)"** 라고 부르는 USB 웜(Jenxcus/Dunihi, Gamarue/Bundpil 등)이 남긴 흔적을 정리합니다.
+
+> ⚠️ 이 도구는 **USB 안의 흔적을 정리**합니다. 이 USB를 꽂았던 **PC가 감염원**일 수 있으므로, PC는 반드시 백신(Windows 보안 등)으로 따로 검사하세요.
+
+## 바로가기 바이러스의 동작
+
+1. `autorun.inf` 또는 가짜 바로가기를 통해 악성 스크립트(`.vbs`, `.js`, `.dll` 등)가 실행됩니다.
+2. 원본 파일과 폴더에 **숨김 + 시스템** 속성을 붙여서 탐색기에 보이지 않게 합니다. 이름 없는 폴더 하나에 원본을 몰아넣기도 합니다.
+3. 원본과 같은 이름과 아이콘을 가진 **바로가기**를 만듭니다. 사용자가 클릭하면 악성코드가 실행되면서 원래 폴더도 함께 열립니다.
+
+## usb-unshortcut이 하는 일
+
+| 단계 | 내용 |
+|---|---|
+| 🔍 검사 | `.lnk`를 **실행하지 않고** 바이트 단위로 분석해서 `cmd`, `wscript`, `rundll32`, `powershell` 등을 실행하는 가짜 바로가기를 찾습니다 |
+| 🧺 격리 | 악성 바로가기, `autorun.inf`, 바로가기가 실행하는 스크립트를 **삭제하지 않고** `_usb_unshortcut_quarantine/` 폴더로 옮깁니다. 실수로 실행되지 않도록 이름 뒤에 `.quarantined`가 붙습니다 |
+| 👁 숨김 해제 | 숨김, 시스템, 읽기전용 속성을 해제합니다(`attrib -h -s -r /s /d`와 같은 효과) |
+| 📦 원본 복원 | 이름이 보이지 않는 폴더(공백, `U+00A0` 등)에 갇힌 원본을 드라이브 루트로 꺼냅니다 |
+
+`System Volume Information`, `$RECYCLE.BIN` 같은 시스템 폴더와, 백신이 예방용으로 만든 **폴더 형태의 `autorun.inf`** 는 건드리지 않습니다. 시스템 드라이브(C:)는 기본적으로 거부합니다.
+
+## 사용법
+
+### 실행파일(.exe)로 쓰기 (Python 필요 없음)
+
+1. [Releases](../../releases) 페이지에서 `usb-unshortcut.exe`를 받습니다.
+2. **감염된 USB가 아닌 곳**(예: 바탕화면)에 저장한 뒤 더블클릭합니다.
+3. 이동식 드라이브 목록이 나오면 번호를 고르고, 검사 결과를 확인한 다음 `y`를 입력하면 복구가 진행됩니다.
+
+> PyInstaller로 만든 exe는 일부 백신에서 오탐될 수 있습니다. 걱정되면 아래 Python 방식으로 실행하거나, 릴리스에 있는 `SHA256SUMS.txt`로 파일이 변조되지 않았는지 확인하세요.
+
+### Python으로 쓰기
+
+```bash
+pip install git+https://github.com/k-jshwangbo/usb-unshortcut   # 또는 릴리스의 .whl 파일
+usb-unshortcut scan E:\         # 검사만 (아무것도 바꾸지 않음)
+usb-unshortcut clean E:\ -n     # 무엇을 할지 미리 보기 (dry run)
+usb-unshortcut clean E:\        # 확인 후 복구
+usb-unshortcut clean E:\ -y     # 확인 없이 복구
+```
+
+설치하지 않고 실행하려면 `python -m usb_unshortcut scan E:\`처럼 쓸 수 있습니다(`src` 폴더에서 실행).
+
+### 출력 예시
+
+```
+검사 대상: E:\
+------------------------------------------------------------
+[!] 악성 바로가기 2개
+    문서.lnk  ← 명령 해석기 실행 (cmd.exe)
+    photo.jpg.lnk  ← 명령 해석기 실행 (cmd.exe)
+[!] autorun.inf 1개
+[!] 의심 실행 파일 1개
+    a1b2c3.vbs  ← 악성 바로가기가 실행하는 파일 (문서.lnk)
+[i] 숨겨진 파일/폴더 2개 (숨김 해제 예정)
+    photo.jpg
+    문서
+
+바로가기 바이러스 감염 흔적이 있습니다.
+```
+
+## 복구 후
+
+- 원본 파일이 잘 보이는지 확인합니다.
+- 격리 폴더 `_usb_unshortcut_quarantine/`에는 무엇을 옮겼는지 정리한 `report.txt`가 들어 있습니다. 확인했다면 폴더째 삭제해도 됩니다.
+- **USB를 꽂았던 PC를 백신으로 검사**하세요. PC가 감염된 상태라면 USB를 다시 꽂는 순간 재감염됩니다.
+
+## 개발
+
+```bash
+git clone https://github.com/k-jshwangbo/usb-unshortcut
+cd usb-unshortcut
+pip install -e ".[dev]"
+pytest
+```
+
+- `src/usb_unshortcut/lnk.py`: MS-SHLLINK 형식 파서(외부 의존성 없음)
+- `src/usb_unshortcut/scanner.py`: 감염 흔적 탐지(읽기 전용)
+- `src/usb_unshortcut/cleaner.py`: 격리, 숨김 해제, 원본 복원
+- `src/usb_unshortcut/attrs.py`: Windows 파일 속성 처리(ctypes)
+
+`v*` 태그를 푸시하면 GitHub Actions가 테스트를 돌린 뒤 Windows exe, wheel, sdist를 빌드해서 릴리스에 첨부합니다.
+
+## 면책
+
+이 도구는 있는 그대로(AS IS) 제공됩니다. 중요한 데이터는 복구 전에 다른 곳에 백업해 두세요. 이 도구는 백신을 대신하지 않습니다.
+
+## 라이선스
+
+MIT

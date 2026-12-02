@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test
+        run: |
+          pip install -e ".[dev]" pyinstaller build
+          python -m pytest -q
+        env:
+          PYTHONUTF8: "1"
+
+      - name: Check version matches tag
+        shell: bash
+        run: |
+          v=$(python -c "import usb_unshortcut; print(usb_unshortcut.__version__)")
+          test "v$v" = "${GITHUB_REF_NAME}" || { echo "버전($v)과 태그(${GITHUB_REF_NAME})가 다릅니다"; exit 1; }
+
+      - name: Build exe
+        run: pyinstaller --onefile --console --name usb-unshortcut --paths src src/usb_unshortcut/__main__.py
+
+      - name: Build wheel/sdist
+        run: python -m build
+
+      - name: Checksums
+        shell: bash
+        run: |
+          mkdir out
+          cp dist/usb-unshortcut.exe dist/*.whl dist/*.tar.gz out/
+          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" out/* \
+            --title "usb-unshortcut ${GITHUB_REF_NAME}" \
+            --notes-file RELEASE_NOTES.md
