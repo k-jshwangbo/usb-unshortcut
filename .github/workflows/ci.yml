@@ -34,8 +34,8 @@ jobs:
       - run: pip install -e . pyinstaller
       - name: Build exe (GUI + CLI)
         run: |
-          pyinstaller --onefile --windowed --name usb-unshortcut --paths src --collect-data sv_ttk packaging/gui_entry.py
-          pyinstaller --onefile --console --name usb-unshortcut-cli --paths src --collect-data sv_ttk packaging/cli_entry.py
+          pyinstaller --onefile --windowed --name usb-unshortcut --icon src/usb_unshortcut/assets/icon.ico --paths src --collect-data sv_ttk --collect-data usb_unshortcut packaging/gui_entry.py
+          pyinstaller --onefile --console --name usb-unshortcut-cli --icon src/usb_unshortcut/assets/icon.ico --paths src --collect-data sv_ttk --collect-data usb_unshortcut packaging/cli_entry.py
       - uses: actions/upload-artifact@v4
         with:
           name: usb-unshortcut-windows

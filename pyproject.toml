@@ -33,6 +33,9 @@ usb-unshortcut-gui = "usb_unshortcut.gui:main"
 [tool.setuptools.dynamic]
 version = { attr = "usb_unshortcut.__version__" }
 
+[tool.setuptools.package-data]
+usb_unshortcut = ["assets/*"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

@@ -19,6 +19,17 @@ def test_report_rows(infected_usb, backend):
     assert kinds.count(gui.KIND_HIDDEN) == 2
 
 
+def test_report_rows_invisible_container(tmp_path, backend):
+    root = tmp_path / "usb"
+    root.mkdir()
+    box = root / "\u00a0"
+    box.mkdir()
+    backend.hide(box)
+    rows = gui.report_rows(scan(root, backend))
+    assert rows == [(gui.KIND_CONTAINER, "(이름 없는 폴더)", rows[0][2])]
+    assert gui.card_counts(scan(root, backend))[gui.KIND_HIDDEN] == 0
+
+
 def _make_root():
     if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         pytest.skip("디스플레이 없음")
@@ -49,13 +60,13 @@ def test_gui_scan_and_clean(infected_usb, backend, monkeypatch):
 
     root = _make_root()
     try:
-        app = gui.App(root, backend)
+        app = gui.App(root, backend, theme_choice="light", persist=False)
         app.drive_var.set(str(infected_usb))
         app.start_scan()
         _pump(root, lambda: app.report is not None and not app.busy)
 
         assert len(app.tree.get_children()) == 6
-        assert app.card_vars[gui.KIND_LNK].get() == "2"
+        assert app.cards[gui.KIND_LNK].value == 2
         assert str(app.clean_btn.cget("state")) == "normal"
 
         app.start_clean()
@@ -63,7 +74,9 @@ def test_gui_scan_and_clean(infected_usb, backend, monkeypatch):
         assert not app.result.errors
         assert app.report.clean
         assert len(app.tree.get_children()) == 0
-        assert shown and "복구를 마쳤습니다" in shown[-1][1]
+        assert not shown  # 성공 시에는 대화상자 대신 안내 띠로 알림
+        assert app.banner.kind == "success"
+        assert str(app.open_btn.winfo_manager()) == "pack"
         assert not (infected_usb / "autorun.inf").exists()
     finally:
         root.destroy()
@@ -75,9 +88,40 @@ def test_gui_refuses_system_drive(tmp_path, backend, monkeypatch):
     monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a, **k: warned.append(a))
     root = _make_root()
     try:
-        app = gui.App(root, backend)
+        app = gui.App(root, backend, theme_choice="light", persist=False)
         app.drive_var.set(str(tmp_path))
         app.start_scan()
         assert warned and app.report is None and not app.busy
     finally:
         root.destroy()
+
+
+def test_gui_theme_switch(backend, monkeypatch):
+    saved = {}
+    monkeypatch.setattr(gui.th, "save_settings", lambda d: saved.update(d))
+    monkeypatch.setattr(gui.th, "load_settings", lambda: {})
+    root = _make_root()
+    try:
+        app = gui.App(root, backend, theme_choice="light", persist=True)
+        assert app.mode == "light"
+        app.theme_choice.set("dark")
+        app.on_theme_choice()
+        root.update()
+        assert app.mode == "dark" and app.pal is gui.th.PALETTES["dark"]
+        assert saved == {"theme": "dark"}
+        assert app.banner.cget("bg") == gui.th.PALETTES["dark"]["bg"]
+        assert "다크" in app.theme_btn.cget("text")
+    finally:
+        root.destroy()
+
+
+def test_theme_resolve(monkeypatch):
+    monkeypatch.setattr(gui.th, "system_theme", lambda: "dark")
+    assert gui.th.resolve("system") == "dark"
+    assert gui.th.resolve("light") == "light"
+
+
+def test_settings_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.th, "settings_path", lambda: tmp_path / "x" / "settings.json")
+    gui.th.save_settings({"theme": "dark"})
+    assert gui.th.load_settings() == {"theme": "dark"}
