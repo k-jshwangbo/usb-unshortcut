@@ -557,6 +557,9 @@ def test_busy_view_updates_only_changed_items(tmp_path, backend):
         app.busy_root = tmp_path
         app.progress_state = ("lnk", 3, 10, str(tmp_path / "a" / "b.lnk"))
         bv = app.busy_view
+        root.deiconify()
+        root.geometry("900x700")
+        root.update()
         bv.start("검사 중", cancellable=True)
         root.update()
         ids = dict(bv._ids)

@@ -559,6 +559,12 @@ class BusyPanel(Panel):
         self.after(self.FRAME_MS, self._tick)
 
     # ---- 그리기 ------------------------------------------------------------
+    def redraw(self) -> None:
+        # 캔버스를 비우면 기억해 둔 요소 번호도 무효가 된다(크기가 없으면 draw가 불리지 않음)
+        self._ids.clear()
+        self._layout.clear()
+        super().redraw()
+
     def draw(self, w: int, h: int) -> None:
         """크기·테마가 바뀌었을 때만: 배경과 고정 요소를 만들고 위치를 기억한다."""
         p, f, s = self.pal, self.app.fonts, self.s
