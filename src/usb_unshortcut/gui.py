@@ -501,6 +501,8 @@ class App:
         if self.update_info and self.themed:
             self.update_btn.configure(style="Accent.TButton")
         th.set_title_bar_dark(self.root, self.mode == "dark")
+        # 테마 색으로 스피너 장면을 쉬는 동안 미리 만들어 둔다
+        self.root.after(300, self.busy_view.prewarm)
 
     # ---------------------------------------------------------- settings
     def on_setting_changed(self) -> None:
@@ -879,11 +881,17 @@ class App:
         else:
             self.busy_view.stop()
 
-    def _on_progress(self, phase: str, done: int, total: Optional[int], path: Optional[Path]) -> None:
+    YIELD_EVERY = 128  # 검사 스레드가 이만큼 처리할 때마다 화면 쪽에 차례를 넘긴다
+
+    def _on_progress(self, phase: str, done: int, total: Optional[int], path: Optional[object]) -> None:
         """작업 스레드에서 호출된다. 상태만 바꾸고 그리기는 UI 스레드가 한다."""
         if self._cancel.is_set():
             raise ScanCancelled()
-        self.progress_state = (phase, done, total, path)
+        self.progress_state = (phase, done, total, path)  # type: ignore[assignment]
+        if done % self.YIELD_EVERY == 0:
+            # Python은 한 번에 한 스레드만 계산하므로, 검사가 계속 붙잡고 있으면
+            # 창 이동·그리기가 밀린다. 아주 잠깐 쉬어 화면 스레드가 먼저 돌게 한다.
+            time.sleep(0.0005)
 
     def cancel_scan(self) -> None:
         if self.busy:

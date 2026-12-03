@@ -176,11 +176,10 @@ def test_scan_reports_progress_in_phase_order(infected_usb, backend):
     seen = []
     scan(infected_usb, backend, progress=lambda ph, d, t, p: seen.append((ph, d, t)))
     phases = [s[0] for s in seen]
-    # 단계는 walk → attrs → lnk 순서로만 진행
+    # 단계는 walk(목록·크기·속성 한 번에) → lnk 순서로만 진행
     order = [ph for i, ph in enumerate(phases) if i == 0 or phases[i - 1] != ph]
-    assert order == ["walk", "attrs", "lnk"]
-    total = max(d for ph, d, _ in seen if ph == "walk")
-    assert seen[phases.index("attrs")][2] == total
+    assert order == ["walk", "lnk"]
+    assert max(d for ph, d, _ in seen if ph == "walk") == len(list(infected_usb.rglob("*")))
     assert ("lnk", 2, 2) in seen
 
 
@@ -189,12 +188,40 @@ def test_scan_can_be_cancelled(infected_usb, backend):
 
     from usb_unshortcut.scanner import ScanCancelled
 
-    def stop(ph, d, t, p):
-        if ph == "attrs":
-            raise ScanCancelled()
+    for stop_at in ("walk", "lnk"):
+        def stop(ph, d, t, p, stop_at=stop_at):
+            if ph == stop_at:
+                raise ScanCancelled()
 
-    with pytest.raises(ScanCancelled):
-        scan(infected_usb, backend, progress=stop)
+        with pytest.raises(ScanCancelled):
+            scan(infected_usb, backend, progress=stop)
+
+
+def test_quick_prefilter_skips_benign_shortcuts(tmp_path, backend, monkeypatch):
+    """정상 바로가기는 정밀 분석 없이 넘어가고, 악성은 그대로 잡힌다."""
+    from usb_unshortcut import scanner
+    from usb_unshortcut.lnk import build_lnk
+
+    root = tmp_path / "usb"
+    root.mkdir()
+    for i in range(5):
+        (root / f"정상{i}.lnk").write_bytes(build_lnk(rf"D:\문서\보고서{i}.hwp"))
+    (root / "evil.lnk").write_bytes(build_lnk(r"C:\Windows\System32\cmd.exe", arguments="/c start x.vbs"))
+    parsed = []
+    real = scanner.parse_bytes
+    monkeypatch.setattr(scanner, "parse_bytes", lambda d: parsed.append(1) or real(d))
+    r = scan(root, backend)
+    assert names(r.malicious_lnks) == ["evil.lnk"]
+    assert len(parsed) == 1
+
+
+def test_scan_uses_directory_entry_attributes(infected_usb, backend, monkeypatch):
+    """숨김 속성은 폴더를 읽을 때 받은 정보로 판단한다(파일마다 다시 묻지 않는다)."""
+    calls = []
+    monkeypatch.setattr(backend, "get", lambda p: calls.append(p) or 0)
+    r = scan(infected_usb, backend)
+    assert not calls
+    assert sorted(p.name for p in r.hidden_items) == ["photo.jpg", "문서"]
 
 
 def test_clean_reports_progress(infected_usb, backend):

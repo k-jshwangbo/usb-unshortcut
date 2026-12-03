@@ -155,19 +155,19 @@ def test_gui_busy_view_and_cancel(infected_usb, backend, monkeypatch):
     import time as _t
 
     monkeypatch.setattr(gui, "_is_system_drive", lambda p: False)
-    orig_get = backend.get
+    orig = backend.from_entry
 
-    def slow_get(path):
+    def slow(entry):
         _t.sleep(0.05)
-        return orig_get(path)
+        return orig(entry)
 
-    monkeypatch.setattr(backend, "get", slow_get)
+    monkeypatch.setattr(backend, "from_entry", slow)
     root = _make_root()
     try:
         app = gui.App(root, backend, theme_choice="light", persist=False)
         app.drive_var.set(str(infected_usb))
         app.start_scan()
-        _pump(root, lambda: app.progress_state[0] == "attrs")
+        _pump(root, lambda: app.progress_state[0] == "walk" and app.progress_state[1] >= 2)
         # 검사 중에는 가운데에 작업 화면이 보이고 취소 버튼이 있다
         assert app.busy_view.winfo_manager() == "pack"
         assert app.empty.winfo_manager() == ""
@@ -545,5 +545,29 @@ def test_antialiased_spinner_frame():
         # 다른 장면은 호의 위치가 다르다
         other = gui.antialiased_spinner(root, 44, 4, 180, 100, fg, track, bg)
         assert tuple(other.get(35, 8)) != tuple(img.get(35, 8)) or tuple(other.get(34, 7)) != tuple(img.get(34, 7))
+    finally:
+        root.destroy()
+
+
+def test_busy_view_updates_only_changed_items(tmp_path, backend):
+    root = _make_root()
+    try:
+        app = gui.App(root, backend, theme_choice="light", persist=False)
+        app._show_view("busy")
+        app.busy_root = tmp_path
+        app.progress_state = ("lnk", 3, 10, str(tmp_path / "a" / "b.lnk"))
+        bv = app.busy_view
+        bv.start("검사 중", cancellable=True)
+        root.update()
+        ids = dict(bv._ids)
+        assert bv.itemcget(ids["count"], "text").startswith("3 / 10")
+        assert bv.itemcget(ids["path"], "text") in ("a/b.lnk", "a\\b.lnk")
+        assert "2 / 2단계" in bv.itemcget(ids["sub"], "text")
+        # 다음 장면: 요소를 새로 만들지 않고 내용만 바뀐다
+        app.progress_state = ("lnk", 7, 10, str(tmp_path / "c.lnk"))
+        bv._update(force_text=True)
+        assert bv._ids == ids
+        assert bv.itemcget(ids["count"], "text").startswith("7 / 10")
+        bv.stop()
     finally:
         root.destroy()

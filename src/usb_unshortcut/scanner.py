@@ -7,10 +7,10 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set
 
-from .attrs import AttributeBackend
-from .lnk import LnkInfo, LnkParseError, parse_file
+from .attrs import FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, AttributeBackend
+from .lnk import MAX_LNK_SIZE, LnkInfo, LnkParseError, parse_bytes
 
 # 드라이브 루트의 시스템 폴더: 손대지 않는다
 PROTECTED_NAMES = {
@@ -87,9 +87,9 @@ def describe_oserror(e: OSError) -> str:
 
 
 # 진행 상황 콜백: (단계, 처리한 수, 전체 수 또는 None, 현재 경로)
-# 단계: "walk"(파일 목록) → "attrs"(숨김 속성) → "lnk"(바로가기 분석)
-ProgressFn = Callable[[str, int, Optional[int], Optional[Path]], None]
-SCAN_PHASES = ("walk", "attrs", "lnk")
+# 단계: "walk"(파일 목록 + 크기 + 숨김 속성) → "lnk"(바로가기 분석). 경로는 문자열로 넘긴다.
+ProgressFn = Callable[[str, int, Optional[int], Optional[str]], None]
+SCAN_PHASES = ("walk", "lnk")
 
 
 class ScanCancelled(Exception):
@@ -160,38 +160,6 @@ def _is_protected(path: Path, root: Path) -> bool:
     return bool(rel.parts) and rel.parts[0].lower() in PROTECTED_NAMES
 
 
-def _walk(root: Path, errors: List[str], file_sizes: Optional[Dict[Path, int]] = None,
-          dirs: Optional[Set[Path]] = None) -> Iterator[Path]:
-    """보호 폴더를 건너뛰며 모든 항목을 돌려준다. 심볼릭 링크는 따라가지 않는다.
-
-    file_sizes/dirs를 주면 파일 크기와 폴더 목록도 함께 모은다
-    (Windows에서는 scandir가 크기를 이미 알고 있어 추가 비용이 거의 없다).
-    """
-    stack = [root]
-    while stack:
-        d = stack.pop()
-        try:
-            with os.scandir(d) as it:
-                entries = sorted(it, key=lambda e: e.name)
-        except OSError as e:
-            errors.append(f"폴더를 읽을 수 없음: {d} ({e})")
-            continue
-        for e in entries:
-            p = Path(e.path)
-            if d == root and e.name.lower() in PROTECTED_NAMES:
-                continue
-            yield p
-            try:
-                if e.is_dir(follow_symlinks=False):
-                    stack.append(p)
-                    if dirs is not None:
-                        dirs.add(p)
-                elif file_sizes is not None and e.is_file(follow_symlinks=False):
-                    file_sizes[p] = e.stat(follow_symlinks=False).st_size
-            except OSError:
-                pass
-
-
 def classify_lnk(info: LnkInfo, hidden_sibling: bool) -> Optional[str]:
     """악성 바로가기면 이유 문자열, 아니면 None."""
     text = info.all_text()
@@ -233,128 +201,188 @@ def _referenced_payloads(info: LnkInfo, lnk_path: Path, root: Path) -> Set[Path]
     return found
 
 
+def _quick_patterns() -> tuple:
+    words = list(INTERPRETERS) + sorted(ALWAYS_SUSPICIOUS_EXT | HIDDEN_SUSPICIOUS_EXT)
+    pats = []
+    for w in words:
+        pats.append(w.encode("ascii"))
+        pats.append(w.encode("utf-16-le"))
+    return tuple(pats)
+
+
+QUICK_PATTERNS = _quick_patterns()
+
+
+def looks_suspicious(data: bytes) -> bool:
+    """바로가기 바이트에 명령 해석기나 스크립트 확장자 흔적이 있는지 빠르게 확인한다.
+
+    정상 바로가기 대부분은 여기서 걸러져 정밀 분석(parse_bytes)을 건너뛴다.
+    classify_lnk가 찾는 단어를 모두 포함하므로, 여기서 아니라고 하면 정밀 분석도 악성으로 보지 않는다.
+    """
+    low = data.lower()
+    return any(p in low for p in QUICK_PATTERNS)
+
+
 def scan(
     root: Path,
     backend: AttributeBackend,
     progress: Optional[ProgressFn] = None,
     include_normal_hidden: bool = False,
 ) -> ScanReport:
-    """include_normal_hidden=True 이면 desktop.ini, .git 같은 항목도 숨김 해제 대상에 넣는다."""
+    """USB를 검사한다(읽기만 하고 아무것도 바꾸지 않는다).
+
+    include_normal_hidden=True 이면 desktop.ini, .git 같은 항목도 숨김 해제 대상에 넣는다.
+    단계: "walk"(폴더를 읽으며 크기·숨김 속성까지 한 번에) → "lnk"(바로가기 분석).
+    속도를 위해 내부에서는 경로를 문자열로 다루고, 결과에 넣을 때만 Path로 바꾼다.
+    """
     root = Path(root)
+    root_s = str(root)
     report = ScanReport(root=root)
+    tick = progress if progress is not None else (lambda *a: None)
+    dirname, basename = os.path.dirname, os.path.basename
+    hide_mask = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
 
-    def tick(phase: str, done: int, total: Optional[int], path: Optional[Path]) -> None:
-        if progress is not None:
-            progress(phase, done, total, path)
-
-    items: List[Path] = []
-    file_sizes: Dict[Path, int] = {}
-    dirs: Set[Path] = set()
-    for p in _walk(root, report.errors, file_sizes, dirs):
-        items.append(p)
-        tick("walk", len(items), None, p)
-    total = len(items)
-
-    hidden: Set[Path] = set()
-    for i, p in enumerate(items, 1):
-        tick("attrs", i, total, p)
+    # 1단계: 폴더를 한 번만 훑으며 목록·크기·숨김 속성을 모두 모은다
+    items: List[str] = []
+    dirs: Set[str] = set()
+    file_sizes: Dict[str, int] = {}
+    hidden: Set[str] = set()
+    stack = [root_s]
+    while stack:
+        d = stack.pop()
         try:
-            if backend.is_hidden(p):
-                hidden.add(p)
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
         except OSError as e:
-            report.errors.append(f"속성 확인 실패: {p} ({e})")
+            report.errors.append(f"폴더를 읽을 수 없음: {d} ({describe_oserror(e)})")
+            continue
+        at_root = d == root_s
+        for e in entries:
+            if at_root and e.name.lower() in PROTECTED_NAMES:
+                continue
+            p = e.path
+            items.append(p)
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(p)
+                    dirs.add(p)
+                elif e.is_file(follow_symlinks=False):
+                    file_sizes[p] = e.stat(follow_symlinks=False).st_size
+                a = backend.from_entry(e)
+                if a is not None and a & hide_mask:
+                    hidden.add(p)
+            except OSError as ex:
+                report.errors.append(f"속성 확인 실패: {p} ({describe_oserror(ex)})")
+            tick("walk", len(items), None, p)
 
-    hidden_names: Dict[Path, Set[str]] = {}
+    hidden_names: Dict[str, Set[str]] = {}
     for h in hidden:
-        hidden_names.setdefault(h.parent, set()).add(h.name.lower())
+        hidden_names.setdefault(dirname(h), set()).add(basename(h).lower())
 
-    flagged: Dict[Path, str] = {}
+    flagged: Dict[str, str] = {}
 
-    # 1) 바로가기
-    lnks = [p for p in items if p.suffix.lower() == ".lnk"]
+    # 2단계: 바로가기 — 빠르게 선별한 뒤 의심스러운 것만 정밀 분석
+    lnks = [p for p in items if p[-4:].lower() == ".lnk" and p in file_sizes]
     tick("lnk", 0, len(lnks), None)
     for i, p in enumerate(lnks, 1):
         tick("lnk", i, len(lnks), p)
-        if not p.is_file():
-            continue
+        name = basename(p)
+        sibling = name[:-4].lower() in hidden_names.get(dirname(p), ())
         try:
-            info = parse_file(p)
+            if file_sizes[p] > MAX_LNK_SIZE:
+                raise LnkParseError("바로가기 파일 치고는 너무 큽니다")
+            with open(p, "rb") as fh:
+                data = fh.read()
+            if not sibling and not looks_suspicious(data):
+                continue
+            info = parse_bytes(data)
         except LnkParseError as e:
             report.errors.append(f"바로가기 분석 실패: {p} ({e})")
             continue
         except OSError as e:
             report.errors.append(f"바로가기를 읽을 수 없음: {p} ({describe_oserror(e)})")
             continue
-        sibling = p.stem.lower() in hidden_names.get(p.parent, set())
         reason = classify_lnk(info, sibling)
         if reason:
-            report.malicious_lnks.append(Finding(p, reason))
+            lp = Path(p)
+            report.malicious_lnks.append(Finding(lp, reason))
             flagged[p] = reason
-            for payload in _referenced_payloads(info, p, root):
-                if payload not in flagged:
-                    flagged[payload] = f"악성 바로가기가 실행하는 파일 ({p.name})"
-                    report.payloads.append(Finding(payload, flagged[payload]))
+            for payload in _referenced_payloads(info, lp, root):
+                key = str(payload)
+                if key not in flagged:
+                    flagged[key] = f"악성 바로가기가 실행하는 파일 ({name})"
+                    report.payloads.append(Finding(payload, flagged[key]))
 
-    # 2) autorun.inf (폴더로 된 'autorun.inf'는 백신이 만든 예방용이므로 제외)
-    for p in items:
-        if p.parent == root and p.name.lower() == "autorun.inf" and p.is_file():
-            report.autoruns.append(Finding(p, "자동 실행 설정 파일"))
+    top = [p for p in items if dirname(p) == root_s]
+
+    # autorun.inf (폴더로 된 'autorun.inf'는 백신이 만든 예방용이므로 제외)
+    for p in top:
+        if basename(p).lower() == "autorun.inf" and p in file_sizes:
+            report.autoruns.append(Finding(Path(p), "자동 실행 설정 파일"))
             flagged[p] = "autorun"
 
-    # 3) 루트(및 숨김 컨테이너 폴더)의 의심 실행 파일
-    containers = [
-        p for p in items if p.parent == root and p.is_dir() and is_invisible_name(p.name)
-    ]
-    report.containers = containers
-    scan_dirs = {root, *containers}
-    for p in items:
-        if p in flagged or p.parent not in scan_dirs or not p.is_file():
+    # 루트(및 숨김 컨테이너 폴더)의 의심 실행 파일
+    containers = [p for p in top if p in dirs and is_invisible_name(basename(p))]
+    report.containers = [Path(p) for p in containers]
+    container_set = set(containers)
+    candidates = top + [p for p in items if dirname(p) in container_set]
+    for p in candidates:
+        if p in flagged or p not in file_sizes:
             continue
-        ext = p.suffix.lower()
+        name = basename(p)
+        ext = os.path.splitext(name)[1].lower()
         if ext in ALWAYS_SUSPICIOUS_EXT:
             reason = f"루트의 스크립트 파일 ({ext})"
         elif ext in HIDDEN_SUSPICIOUS_EXT and p in hidden:
             reason = f"숨겨진 실행 파일 ({ext})"
-        elif p.parent in containers and p.name.lower() == "desktop.ini":
+        elif dirname(p) in container_set and name.lower() == "desktop.ini":
             reason = "숨김 폴더 위장용 desktop.ini"
         else:
             continue
-        report.payloads.append(Finding(p, reason))
+        report.payloads.append(Finding(Path(p), reason))
         flagged[p] = reason
 
-    # 4) 숨김 해제 대상(격리 대상 제외)
+    # 숨김 해제 대상(격리 대상 제외)
     for p in sorted(hidden):
         if p in flagged:
             continue
-        if not include_normal_hidden and p not in containers and is_normally_hidden(p, root):
-            report.excluded_hidden.append(p)
+        hp = Path(p)
+        if not include_normal_hidden and p not in container_set and is_normally_hidden(hp, root):
+            report.excluded_hidden.append(hp)
         else:
-            report.hidden_items.append(p)
+            report.hidden_items.append(hp)
 
     report.sizes = _collect_sizes(
         [*(f.path for f in report.to_quarantine), *report.containers, *report.hidden_items],
-        file_sizes, dirs, root,
+        file_sizes, dirs, root_s,
     )
     return report
 
 
-def _collect_sizes(targets: List[Path], file_sizes: Dict[Path, int], dirs: Set[Path],
-                   root: Path) -> Dict[Path, ItemSize]:
+def _collect_sizes(targets: List[Path], file_sizes: Dict[str, int], dirs: Set[str],
+                   root_s: str) -> Dict[Path, ItemSize]:
     sizes: Dict[Path, ItemSize] = {}
-    dir_targets = {t for t in targets if t in dirs}
+    totals: Dict[str, List[int]] = {}
     for t in targets:
-        if t in file_sizes:
-            sizes[t] = ItemSize(file_sizes[t])
-    if dir_targets:
-        totals = {d: [0, 0] for d in dir_targets}
+        k = str(t)
+        if k in file_sizes:
+            sizes[t] = ItemSize(file_sizes[k])
+        elif k in dirs:
+            totals[k] = [0, 0]
+    if totals:
+        dirname = os.path.dirname
+        stop = len(root_s)
         for f, size in file_sizes.items():
-            parent = f.parent
-            while parent != root and parent != parent.parent:
+            parent = dirname(f)
+            while len(parent) > stop:
                 acc = totals.get(parent)
                 if acc is not None:
                     acc[0] += size
                     acc[1] += 1
-                parent = parent.parent
-        for d, (b, n) in totals.items():
-            sizes[d] = ItemSize(b, n, is_dir=True)
+                nxt = dirname(parent)
+                if nxt == parent:
+                    break
+                parent = nxt
+        for k, (b, n) in totals.items():
+            sizes[Path(k)] = ItemSize(b, n, is_dir=True)
     return sizes

@@ -492,17 +492,21 @@ class EmptyState(Panel):
 
 
 PHASE_TEXT = {
-    "walk": ("1 / 3단계", "파일 목록을 읽는 중"),
-    "attrs": ("2 / 3단계", "숨김 속성을 확인하는 중"),
-    "lnk": ("3 / 3단계", "바로가기를 분석하는 중"),
+    "walk": ("1 / 2단계", "파일 목록과 숨김 속성을 읽는 중"),
+    "lnk": ("2 / 2단계", "바로가기를 분석하는 중"),
     "clean": ("", "격리하고 원래대로 되돌리는 중"),
 }
 
 
 class BusyPanel(Panel):
-    """작업 중 화면: 회전 스피너 + 단계 + 진행 막대 + 현재 경로 + 취소."""
+    """작업 중 화면: 회전 스피너 + 단계 + 진행 막대 + 현재 경로 + 취소.
 
-    FRAME_MS = 33
+    성능: 화면 요소는 크기·테마가 바뀔 때만 새로 만들고, 애니메이션 중에는
+    스피너 그림과 바뀐 글자·막대만 고친다(매 장면 전체를 다시 그리지 않음).
+    """
+
+    FRAME_MS = 33         # 약 30fps
+    TEXT_EVERY = 3        # 글자는 3장면마다(약 10fps)만 갱신
     SPIN_FRAMES = 36      # 10도씩 한 바퀴
     SPIN_EXTENT = 100     # 호의 길이(도)
 
@@ -514,11 +518,30 @@ class BusyPanel(Panel):
         self.running = False
         self.cancel_btn = ttk.Button(self, text="취소", width=8, cursor="hand2", command=app.cancel_scan)
         self.show_cancel = False
+        self._ids: Dict[str, int] = {}
+        self._layout: Dict[str, int] = {}
+        self._last: Dict[str, object] = {}
 
+    # ---- 스피너 그림 -------------------------------------------------------
+    def spinner_image(self, frame: int) -> tk.PhotoImage:
+        p, s = self.pal, self.s
+        return self.app.spinner(s(22) * 2, s(4), frame, self.SPIN_FRAMES, self.SPIN_EXTENT,
+                                p["accent"], p["border"], p["surface"])
+
+    def prewarm(self, frame: int = 0) -> None:
+        """쉬는 동안 스피너 장면을 한 장씩 미리 만들어 둔다(검사 중에 만들지 않도록)."""
+        if self.app.closed or self.running or frame >= self.SPIN_FRAMES:
+            return
+        self.spinner_image(frame)
+        self.after(15, lambda: self.prewarm(frame + 1))
+
+    # ---- 시작/정지 ---------------------------------------------------------
     def start(self, title: str, cancellable: bool) -> None:
         self.title = title
         self.show_cancel = cancellable
         self.cancel_btn.configure(state="normal", text="취소")
+        self._last.clear()
+        self.redraw()
         if not self.running:
             self.running = True
             self._tick()
@@ -532,11 +555,98 @@ class BusyPanel(Panel):
             return
         self.frame = (self.frame + 1) % self.SPIN_FRAMES
         self.slide = (self.slide + 0.012) % 1.0
-        self.redraw()
+        self._update(force_text=self.frame % self.TEXT_EVERY == 0)
         self.after(self.FRAME_MS, self._tick)
 
+    # ---- 그리기 ------------------------------------------------------------
+    def draw(self, w: int, h: int) -> None:
+        """크기·테마가 바뀌었을 때만: 배경과 고정 요소를 만들고 위치를 기억한다."""
+        p, f, s = self.pal, self.app.fonts, self.s
+        round_rect(self, 1, 1, w - 2, h - 2, s(8), fill=p["surface"], outline=p["border"])
+        block = s(48) + s(18) + s(22) + s(20) + s(14) + s(16) + s(14) + s(20) + (s(40) if self.show_cancel else 0)
+        y = max(s(16), (h - block) // 2)
+        cx = w // 2
+        r = s(22)
+        L = self._layout
+        L.update(w=w, cx=cx, spin_y=y + r)
+        y = y + 2 * r + s(18)
+        L["title_y"] = y
+        y += s(30)
+        L["sub_y"] = y
+        y += s(30)
+        L["bw"] = min(s(420), w - s(80))
+        L["bx"] = cx - L["bw"] // 2
+        L["by"] = y
+        L["bh"] = s(6) + s(6) % 2
+        y += L["bh"] + s(12)
+        L["count_y"] = y
+        y += s(22)
+        L["path_y"] = y
+        y += s(28)
+
+        ids = self._ids
+        ids["spin"] = self.create_image(cx, L["spin_y"], image=self.spinner_image(self.frame))
+        ids["title"] = self.create_text(cx, L["title_y"], text=self.title, font=f["title_sm"], fill=p["text"],
+                                        anchor="n")
+        ids["sub"] = self.create_text(cx, L["sub_y"], text="", font=f["body"], fill=p["muted"], anchor="n")
+        ids["count"] = self.create_text(cx, L["count_y"], text="", font=f["small"], fill=p["muted"], anchor="n")
+        ids["path"] = self.create_text(cx, L["path_y"], text="", font=f["small"], fill=p["faint"], anchor="n")
+        if self.show_cancel:
+            self.create_window(cx, y, window=self.cancel_btn, anchor="n")
+        self._last.clear()
+        self._update(force_text=True)
+
+    def _update(self, force_text: bool) -> None:
+        """애니메이션 한 장면: 스피너는 매번, 막대·글자는 바뀌었을 때만."""
+        if not self._ids or not self._layout:
+            return
+        p, f, s = self.pal, self.app.fonts, self.s
+        L, ids, last = self._layout, self._ids, self._last
+        phase, done, total, path = self.app.progress_state
+        self.itemconfigure(ids["spin"], image=self.spinner_image(self.frame))
+
+        # 진행 막대: 개수가 정해지지 않은 단계는 흐르는 막대라 매 장면, 아니면 값이 바뀔 때만
+        bar_key = ("slide", round(self.slide, 3)) if not total else ("frac", done, total)
+        if bar_key != last.get("bar"):
+            last["bar"] = bar_key
+            self.delete("bar")
+            bx, bw, by, bh = L["bx"], L["bw"], L["by"], L["bh"]
+            self.pill(bx, bx + bw, by, bh, p["border"], bx, bx + bw)
+            if total:
+                frac = max(0.0, min(1.0, done / total))
+                if frac > 0:
+                    self.pill(bx, bx + max(bh, int(bw * frac)), by, bh, p["accent"], bx, bx + bw)
+            else:
+                seg = int(bw * 0.28)
+                x0 = bx - seg + int((bw + seg) * self.slide)
+                a, b = max(bx, x0), min(bx + bw, x0 + seg)
+                if b - a > bh:
+                    self.pill(a, b, by, bh, p["accent"], bx, bx + bw)
+
+        if not force_text:
+            return
+        step, label = PHASE_TEXT.get(phase, ("", "준비 중"))
+        sub = f"{step} · {label}" if step else label
+        if total:
+            count = f"{done:,} / {total:,}  ({max(0.0, min(1.0, done / total)) * 100:.0f}%)"
+        else:
+            count = f"{done:,}개 찾음" if phase == "walk" else ""
+        shown = ""
+        if path is not None:
+            shown = str(path)
+            root = str(self.app.busy_root) if self.app.busy_root else ""
+            if root and shown.startswith(root):
+                shown = shown[len(root):].lstrip("\\/") or shown
+        for key, text in (("sub", sub), ("count", count)):
+            if last.get(key) != text:
+                last[key] = text
+                self.itemconfigure(ids[key], text=text)
+        if last.get("path_raw") != shown:
+            last["path_raw"] = shown
+            self.itemconfigure(ids["path"], text=ellipsize_middle(f["small"], shown, L["w"] - s(80)))
+
     def pill(self, x1: int, x2: int, y: int, h: int, color: str, track_x1: int, track_x2: int) -> None:
-        """끝이 매끄럽게 둥근 막대. 끝부분은 부드러운 원 이미지로 그린다.
+        """끝이 매끄럽게 둥근 막대. 끝부분은 부드러운 원 이미지로 그린다(태그 'bar').
 
         원 이미지의 모서리 색은 그 아래 보이는 색(막대 바깥이면 패널, 안쪽이면 옅은 막대)으로 맞춘다.
         """
@@ -546,62 +656,6 @@ class BusyPanel(Panel):
         for cx in (x1 + r, x2 - r):
             inside = track_x1 + r < cx < track_x2 - r
             under = p["border"] if inside and color != p["border"] else p["surface"]
-            self.create_image(cx, y + r, image=self.app.circle(h, color, under))
+            self.create_image(cx, y + r, image=self.app.circle(h, color, under), tags="bar")
         if x2 - x1 > h:
-            self.create_rectangle(x1 + r, y, x2 - r, y + h, fill=color, outline="")
-
-    def draw(self, w: int, h: int) -> None:
-        p, f, s = self.pal, self.app.fonts, self.s
-        round_rect(self, 1, 1, w - 2, h - 2, s(8), fill=p["surface"], outline=p["border"])
-        phase, done, total, path = self.app.progress_state
-
-        block = s(48) + s(18) + s(22) + s(20) + s(14) + s(16) + s(14) + s(20) + (s(40) if self.show_cancel else 0)
-        y = max(s(16), (h - block) // 2)
-        cx = w // 2
-
-        r = s(22)
-        cy = y + r
-        self.create_image(cx, cy, image=self.app.spinner(r * 2, s(4), self.frame, self.SPIN_FRAMES,
-                                                         self.SPIN_EXTENT, p["accent"], p["border"],
-                                                         p["surface"]))
-        y = cy + r + s(18)
-
-        self.create_text(cx, y, text=self.title, font=f["title_sm"], fill=p["text"], anchor="n")
-        y += s(30)
-        step, label = PHASE_TEXT.get(phase, ("", "준비 중"))
-        sub = f"{step} · {label}" if step else label
-        self.create_text(cx, y, text=sub, font=f["body"], fill=p["muted"], anchor="n")
-        y += s(30)
-
-        bw = min(s(420), w - s(80))
-        bx = cx - bw // 2
-        bh = s(6)
-        bh += bh % 2  # 둥근 끝을 정확히 반원으로
-        self.pill(bx, bx + bw, y, bh, p["border"], bx, bx + bw)
-        if total:
-            frac = max(0.0, min(1.0, done / total))
-            if frac > 0:
-                self.pill(bx, bx + max(bh, int(bw * frac)), y, bh, p["accent"], bx, bx + bw)
-            count = f"{done:,} / {total:,}  ({frac * 100:.0f}%)"
-        else:
-            seg = int(bw * 0.28)
-            x0 = bx - seg + int((bw + seg) * self.slide)
-            a, b = max(bx, x0), min(bx + bw, x0 + seg)
-            if b - a > bh:
-                self.pill(a, b, y, bh, p["accent"], bx, bx + bw)
-            count = f"{done:,}개 찾음" if phase == "walk" else ""
-        y += bh + s(12)
-        self.create_text(cx, y, text=count, font=f["small"], fill=p["muted"], anchor="n")
-        y += s(22)
-
-        if path is not None:
-            try:
-                shown = str(path.relative_to(self.app.busy_root)) if self.app.busy_root else str(path)
-            except ValueError:
-                shown = str(path)
-            shown = ellipsize_middle(f["small"], shown, w - s(80))
-            self.create_text(cx, y, text=shown, font=f["small"], fill=p["faint"], anchor="n")
-        y += s(28)
-
-        if self.show_cancel:
-            self.create_window(cx, y, window=self.cancel_btn, anchor="n")
+            self.create_rectangle(x1 + r, y, x2 - r, y + h, fill=color, outline="", tags="bar")

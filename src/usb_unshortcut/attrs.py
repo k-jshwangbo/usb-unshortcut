@@ -29,6 +29,10 @@ class AttributeBackend:
     def set(self, path: Path, attrs: int) -> None:
         raise NotImplementedError
 
+    def from_entry(self, entry: "os.DirEntry") -> Optional[int]:
+        """폴더를 읽으며 받은 항목(os.scandir)의 속성. 가능하면 추가 시스템 호출 없이 얻는다."""
+        return self.get(Path(entry.path))
+
     def is_hidden(self, path: Path) -> bool:
         a = self.get(path)
         return a is not None and bool(a & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
@@ -63,6 +67,10 @@ class WindowsBackend(AttributeBackend):
             p = "\\\\?\\" + p
         return p
 
+    def from_entry(self, entry: "os.DirEntry") -> Optional[int]:
+        # Windows의 scandir는 폴더를 읽을 때 속성까지 받아 두므로 파일마다 다시 묻지 않아도 된다
+        return entry.stat(follow_symlinks=False).st_file_attributes
+
     def get(self, path: Path) -> Optional[int]:
         a = self._get(self._long(path))
         if a == INVALID_FILE_ATTRIBUTES:
@@ -86,6 +94,9 @@ class NullBackend(AttributeBackend):
         st = os.stat(path, follow_symlinks=False)
         return getattr(st, "st_file_attributes", None)
 
+    def from_entry(self, entry: "os.DirEntry") -> Optional[int]:
+        return getattr(entry.stat(follow_symlinks=False), "st_file_attributes", None)
+
     def set(self, path: Path, attrs: int) -> None:
         pass
 
@@ -103,6 +114,9 @@ class MemoryBackend(AttributeBackend):
         if not os.path.lexists(path):
             return None
         return self.attrs.get(self._key(path), 0)
+
+    def from_entry(self, entry: "os.DirEntry") -> Optional[int]:
+        return self.attrs.get(self._key(entry.path), 0)
 
     def set(self, path: Path, attrs: int) -> None:
         self.attrs[self._key(path)] = attrs
