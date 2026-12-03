@@ -65,6 +65,57 @@ def antialiased_circle(master, diameter: int, fg: str, bg: str, ss: int = 4) -> 
     return img
 
 
+def _blend(a: Tuple[int, int, int], b: Tuple[int, int, int], t: float) -> Tuple[float, float, float]:
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+
+def antialiased_spinner(master, diameter: int, thickness: float, start_deg: float, extent_deg: float,
+                        fg: str, track: str, bg: str) -> tk.PhotoImage:
+    """부드러운 원형 스피너 한 장면: 옅은 고리 위에 끝이 둥근 호(arc).
+
+    Tk 캔버스의 create_arc/create_oval은 안티에일리어싱이 없어 울퉁불퉁하다.
+    픽셀마다 고리·호·둥근 끝이 덮는 비율을 거리로 계산해 배경색과 섞는다.
+    각도는 12시 방향에서 시계 방향으로 잰다.
+    """
+    import math
+
+    d = max(4, int(diameter))
+    c = d / 2.0
+    half = thickness / 2.0
+    radius = c - half - 0.5
+    fg_c, tr_c, bg_c = _hex(fg), _hex(track), _hex(bg)
+    a0 = math.radians(start_deg)
+    a1 = math.radians(start_deg + extent_deg)
+    caps = [(c + radius * math.sin(a), c - radius * math.cos(a)) for a in (a0, a1)]
+    rows = []
+    for y in range(d):
+        py = y + 0.5 - c
+        row = []
+        for x in range(d):
+            px = x + 0.5 - c
+            r = math.hypot(px, py)
+            ring = min(1.0, max(0.0, half + 0.5 - abs(r - radius)))
+            col = _blend(bg_c, tr_c, ring) if ring > 0 else bg_c
+            arc = 0.0
+            if ring > 0:
+                theta = math.degrees(math.atan2(px, -py)) % 360.0
+                rel = (theta - start_deg) % 360.0
+                if rel <= extent_deg:
+                    edge_px = min(rel, extent_deg - rel) * math.pi / 180.0 * max(r, 1.0)
+                    arc = ring * min(1.0, edge_px + 0.5)
+            for cx_, cy_ in caps:  # 호의 양 끝을 둥글게
+                cap = min(1.0, max(0.0, half + 0.5 - math.hypot(x + 0.5 - cx_, y + 0.5 - cy_)))
+                if cap > arc:
+                    arc = cap
+            if arc > 0:
+                col = _blend(col, fg_c, arc)
+            row.append("#%02x%02x%02x" % (round(col[0]), round(col[1]), round(col[2])))
+        rows.append("{" + " ".join(row) + "}")
+    img = tk.PhotoImage(master=master, width=d, height=d)
+    img.put(" ".join(rows))
+    return img
+
+
 def ellipsize_middle(font: tkfont.Font, text: str, width: int, mark: str = "…") -> str:
     """주어진 픽셀 폭에 맞게 가운데를 줄임표로 줄인다(경로의 앞부분과 파일 이름이 함께 보이도록)."""
     if width <= 0 or font.measure(text) <= width:
@@ -452,11 +503,13 @@ class BusyPanel(Panel):
     """작업 중 화면: 회전 스피너 + 단계 + 진행 막대 + 현재 경로 + 취소."""
 
     FRAME_MS = 33
+    SPIN_FRAMES = 36      # 10도씩 한 바퀴
+    SPIN_EXTENT = 100     # 호의 길이(도)
 
     def __init__(self, master, app: "App") -> None:
         super().__init__(master, app, height=app.px(200))
         self.title = ""
-        self.angle = 0
+        self.frame = 0
         self.slide = 0.0
         self.running = False
         self.cancel_btn = ttk.Button(self, text="취소", width=8, cursor="hand2", command=app.cancel_scan)
@@ -477,10 +530,25 @@ class BusyPanel(Panel):
         if not self.running or self.app.closed:
             self.running = False
             return
-        self.angle = (self.angle - 10) % 360
+        self.frame = (self.frame + 1) % self.SPIN_FRAMES
         self.slide = (self.slide + 0.012) % 1.0
         self.redraw()
         self.after(self.FRAME_MS, self._tick)
+
+    def pill(self, x1: int, x2: int, y: int, h: int, color: str, track_x1: int, track_x2: int) -> None:
+        """끝이 매끄럽게 둥근 막대. 끝부분은 부드러운 원 이미지로 그린다.
+
+        원 이미지의 모서리 색은 그 아래 보이는 색(막대 바깥이면 패널, 안쪽이면 옅은 막대)으로 맞춘다.
+        """
+        p = self.pal
+        r = h // 2
+        # 원을 먼저 그리고 막대를 위에 덮는다(원 이미지의 모서리가 막대를 가리지 않도록)
+        for cx in (x1 + r, x2 - r):
+            inside = track_x1 + r < cx < track_x2 - r
+            under = p["border"] if inside and color != p["border"] else p["surface"]
+            self.create_image(cx, y + r, image=self.app.circle(h, color, under))
+        if x2 - x1 > h:
+            self.create_rectangle(x1 + r, y, x2 - r, y + h, fill=color, outline="")
 
     def draw(self, w: int, h: int) -> None:
         p, f, s = self.pal, self.app.fonts, self.s
@@ -493,9 +561,9 @@ class BusyPanel(Panel):
 
         r = s(22)
         cy = y + r
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=p["border"], width=s(4))
-        self.create_arc(cx - r, cy - r, cx + r, cy + r, start=self.angle, extent=100,
-                        style="arc", outline=p["accent"], width=s(4))
+        self.create_image(cx, cy, image=self.app.spinner(r * 2, s(4), self.frame, self.SPIN_FRAMES,
+                                                         self.SPIN_EXTENT, p["accent"], p["border"],
+                                                         p["surface"]))
         y = cy + r + s(18)
 
         self.create_text(cx, y, text=self.title, font=f["title_sm"], fill=p["text"], anchor="n")
@@ -508,18 +576,19 @@ class BusyPanel(Panel):
         bw = min(s(420), w - s(80))
         bx = cx - bw // 2
         bh = s(6)
-        round_rect(self, bx, y, bx + bw, y + bh, bh // 2, fill=p["border"], outline="")
+        bh += bh % 2  # 둥근 끝을 정확히 반원으로
+        self.pill(bx, bx + bw, y, bh, p["border"], bx, bx + bw)
         if total:
             frac = max(0.0, min(1.0, done / total))
             if frac > 0:
-                round_rect(self, bx, y, bx + max(bh, int(bw * frac)), y + bh, bh // 2, fill=p["accent"], outline="")
+                self.pill(bx, bx + max(bh, int(bw * frac)), y, bh, p["accent"], bx, bx + bw)
             count = f"{done:,} / {total:,}  ({frac * 100:.0f}%)"
         else:
             seg = int(bw * 0.28)
             x0 = bx - seg + int((bw + seg) * self.slide)
             a, b = max(bx, x0), min(bx + bw, x0 + seg)
             if b - a > bh:
-                round_rect(self, a, y, b, y + bh, bh // 2, fill=p["accent"], outline="")
+                self.pill(a, b, y, bh, p["accent"], bx, bx + bw)
             count = f"{done:,}개 찾음" if phase == "walk" else ""
         y += bh + s(12)
         self.create_text(cx, y, text=count, font=f["small"], fill=p["muted"], anchor="n")

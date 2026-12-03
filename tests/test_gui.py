@@ -527,3 +527,23 @@ def test_size_column_and_sorting(tmp_path, backend, monkeypatch):
         assert col("path") == ["a_small.dat", "b_mid.dat", "c_big.dat"]
     finally:
         root.destroy()
+
+
+def test_antialiased_spinner_frame():
+    root = _make_root()
+    try:
+        fg, track, bg = "#60cdff", "#3d3d3d", "#2b2b2b"
+        img = gui.antialiased_spinner(root, 44, 4, 0, 100, fg, track, bg)
+        px = lambda x, y: "#%02x%02x%02x" % tuple(img.get(x, y))  # noqa: E731
+        assert (img.width(), img.height()) == (44, 44)
+        assert px(22, 22) == bg            # 가운데는 비어 있다
+        assert px(0, 0) == bg              # 모서리도 배경
+        assert px(34, 7) == fg or px(35, 8) == fg   # 12시→시계 방향 약 45°는 호(강조색)
+        assert px(8, 34) == track or px(7, 35) == track  # 반대편은 옅은 고리
+        colors = {px(x, y) for x in range(44) for y in range(44)}
+        assert len(colors) > 20            # 가장자리가 부드럽게 섞였다
+        # 다른 장면은 호의 위치가 다르다
+        other = gui.antialiased_spinner(root, 44, 4, 180, 100, fg, track, bg)
+        assert tuple(other.get(35, 8)) != tuple(img.get(35, 8)) or tuple(other.get(34, 7)) != tuple(img.get(34, 7))
+    finally:
+        root.destroy()

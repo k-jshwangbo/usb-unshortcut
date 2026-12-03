@@ -51,6 +51,7 @@ from .widgets import (  # noqa: F401
     FitColumn,
     Tooltip,
     antialiased_circle,
+    antialiased_spinner,
     ellipsize_middle,
 )
 
@@ -180,6 +181,15 @@ class App:
         key = f"circle-{diameter}-{fg}-{bg}"
         if key not in self._images:
             self._images[key] = antialiased_circle(self.root, diameter, fg, bg)
+        return self._images[key]  # type: ignore[return-value]
+
+    def spinner(self, diameter: int, thickness: int, frame: int, frames: int, extent: int,
+                fg: str, track: str, bg: str) -> tk.PhotoImage:
+        """스피너 장면을 처음 쓸 때 만들어 두고 다시 쓴다(테마가 바뀌면 색이 달라 새로 만든다)."""
+        key = f"spin-{diameter}-{thickness}-{frame}-{frames}-{extent}-{fg}-{track}-{bg}"
+        if key not in self._images:
+            self._images[key] = antialiased_spinner(self.root, diameter, thickness, frame * 360 / frames,
+                                                    extent, fg, track, bg)
         return self._images[key]  # type: ignore[return-value]
 
     def px(self, v: float) -> int:
