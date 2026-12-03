@@ -46,6 +46,7 @@ from .widgets import (  # noqa: F401
     BusyPanel,
     Card,
     EmptyState,
+    FitColumn,
     Tooltip,
     antialiased_circle,
     ellipsize_middle,
@@ -200,8 +201,12 @@ class App:
         except (tk.TclError, OSError):
             pass
         if sys.platform == "win32":
+            # 제목줄/작업 표시줄 아이콘: Windows는 .ico를 쓰면 크기별로 가장 선명한 그림을 고른다.
+            # (icon.ico는 Tk가 읽을 수 있도록 PNG가 아닌 BMP 형식으로 저장되어 있어야 한다)
+            ico = str(ASSETS / "icon.ico")
             try:
-                self.root.iconbitmap(default=str(ASSETS / "icon.ico"))
+                self.root.iconbitmap(ico)
+                self.root.iconbitmap(default=ico)
             except tk.TclError:
                 pass
 
@@ -308,6 +313,8 @@ class App:
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        # 경로가 열 폭보다 길면 가운데를 '...'로 줄이고, 마우스를 올리면 전체 경로를 보여준다
+        self.path_col = FitColumn(self.tree, "path", self)
         self._show_view("empty")
 
     def _build_header(self) -> None:
@@ -639,9 +646,11 @@ class App:
     def _apply_filter(self) -> None:
         rows = self.visible_rows()
         self.tree.delete(*self.tree.get_children())
+        self.path_col.clear()
         for kind, path, reason in rows:
             tag = {KIND_HIDDEN: "info", KIND_CONTAINER: "warn"}.get(kind, "bad")
-            self.tree.insert("", "end", values=(f"●  {kind}", path, reason), tags=(tag,))
+            iid = self.tree.insert("", "end", values=(f"●  {kind}", path, reason), tags=(tag,))
+            self.path_col.set(iid, path)
         if rows:
             self.tree.yview_moveto(0)
         for key, card in self.cards.items():
@@ -1005,6 +1014,7 @@ class App:
             c.set(None)
             c.set_state(False, False)
         self.tree.delete(*self.tree.get_children())
+        self.path_col.clear()
         self._btn_state(self.clean_btn, "disabled")
         self._emphasize(self.scan_btn)
         self._show_view("empty")

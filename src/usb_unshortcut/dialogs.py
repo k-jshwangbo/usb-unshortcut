@@ -57,6 +57,9 @@ class QuarantineDialog:
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._update_buttons())
+        from .widgets import FitColumn
+
+        self.path_col = FitColumn(self.tree, "original", app)
         self.tree.bind("<Control-a>", self._select_all)
 
         bar = ttk.Frame(outer)
@@ -87,9 +90,11 @@ class QuarantineDialog:
     def refresh(self) -> None:
         self.items = list_items(self.root_path)
         self.tree.delete(*self.tree.get_children())
+        self.path_col.clear()
         for i, it in enumerate(self.items):
-            self.tree.insert("", "end", iid=str(i), values=(it.when, it.original_rel.replace("/", "\\"),
-                                                             it.kind_label, it.reason or "—"))
+            path = it.original_rel.replace("/", "\\")
+            self.tree.insert("", "end", iid=str(i), values=(it.when, path, it.kind_label, it.reason or "—"))
+            self.path_col.set(str(i), path)
         n = len(self.items)
         self.count_var.set(f"격리된 파일 {n}개 · Ctrl+A로 모두 선택" if n else "격리된 파일이 없습니다")
         self._update_buttons()

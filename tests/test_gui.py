@@ -424,3 +424,72 @@ def test_update_badge(backend, monkeypatch):
         assert opened == ["https://example.invalid"]
     finally:
         root.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 아이콘 / 경로 줄임
+# ---------------------------------------------------------------------------
+
+
+def test_icon_ico_entries_are_bmp():
+    """Tk(Windows)는 PNG로 압축된 .ico 항목을 읽지 못해 기본 앱 아이콘이 뜬다."""
+    import struct
+
+    data = (gui.ASSETS / "icon.ico").read_bytes()
+    count = struct.unpack_from("<H", data, 4)[0]
+    sizes = set()
+    for i in range(count):
+        w, h, _, _, _, _, _, off = struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)
+        assert data[off:off + 8] != b"\x89PNG\r\n\x1a\n", f"{w}x{h} 항목이 PNG입니다"
+        sizes.add(w or 256)
+    assert {16, 32, 48, 256} <= sizes
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 전용")
+def test_window_has_icon_on_windows(backend):
+    import ctypes
+
+    root = _make_root()
+    try:
+        root.iconbitmap(str(gui.ASSETS / "icon.ico"))  # Tk가 .ico를 읽을 수 있어야 한다
+        gui.App(root, backend, theme_choice="light", persist=False)
+        root.deiconify()
+        root.update()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        send = ctypes.windll.user32.SendMessageW
+        send.restype = ctypes.c_void_p
+        WM_GETICON = 0x7F
+        assert send(hwnd, WM_GETICON, 0, 0)  # ICON_SMALL (제목줄)
+        assert send(hwnd, WM_GETICON, 1, 0)  # ICON_BIG (Alt+Tab, 작업 표시줄)
+    finally:
+        root.destroy()
+
+
+def test_path_column_ellipsis_and_full_text(tmp_path, backend, monkeypatch):
+    deep = tmp_path / "usb"
+    leaf = deep / "02_Work" / "03_Kyungun" / "00_Backup" / "[TODO]2026.04" / "아주아주긴폴더이름_사양지시_체결인터락"
+    leaf.mkdir(parents=True)
+    f = leaf / "최종보고서.hwp"
+    f.write_bytes(b"x")
+    backend.hide(f)
+    root = _make_root()
+    try:
+        app = _scanned_app(root, backend, deep, monkeypatch)
+        app.tree.column("path", width=app.px(220))
+        app.path_col.refresh()
+        iid = app.tree.get_children()[0]
+        shown = app.tree.set(iid, "path")
+        full = app.path_col.full[iid]
+        assert "..." in shown and shown != full
+        assert shown.endswith("최종보고서.hwp")  # 파일 이름은 남긴다
+        assert app.fonts["body"].measure(shown) <= app.path_col.width()
+        assert app.path_col.is_truncated(iid)
+        # 열을 넓히면 전체 경로가 다시 보인다
+        app.tree.column("path", width=app.px(2000))
+        app.path_col.refresh()
+        assert app.tree.set(iid, "path") == full
+        assert not app.path_col.is_truncated(iid)
+        # 내보내기는 줄이지 않은 원래 경로를 쓴다
+        assert full in gui.format_text(app.report)
+    finally:
+        root.destroy()

@@ -65,22 +65,135 @@ def antialiased_circle(master, diameter: int, fg: str, bg: str, ss: int = 4) -> 
     return img
 
 
-def ellipsize_middle(font: tkfont.Font, text: str, width: int) -> str:
-    """주어진 픽셀 폭에 맞게 가운데를 …로 줄인다(경로의 앞뒤가 보이도록)."""
+def ellipsize_middle(font: tkfont.Font, text: str, width: int, mark: str = "…") -> str:
+    """주어진 픽셀 폭에 맞게 가운데를 줄임표로 줄인다(경로의 앞부분과 파일 이름이 함께 보이도록)."""
     if width <= 0 or font.measure(text) <= width:
         return text
     lo, hi = 0, len(text)
-    best = "…"
+    best = mark
     while lo <= hi:
         keep = (lo + hi) // 2
         head = text[: (keep + 1) // 2]
         tail = text[len(text) - keep // 2:] if keep // 2 else ""
-        cand = head + "…" + tail
+        cand = head + mark + tail
         if font.measure(cand) <= width:
             best, lo = cand, keep + 1
         else:
             hi = keep - 1
     return best
+
+
+class FitColumn:
+    """Treeview의 한 열을 열 폭에 맞춰 '...'로 줄여 보여주고, 줄어든 칸에 마우스를 올리면 전체 내용을 띄운다.
+
+    Treeview는 넘치는 글자를 그냥 잘라 버리므로, 원래 글자를 따로 들고 있다가
+    열 폭이 바뀔 때마다(창 크기 변경, 열 경계 끌기) 다시 줄여서 넣는다.
+    """
+
+    MARK = "..."
+    PAD = 14  # 칸 안쪽 여백(px, 96dpi 기준)
+
+    def __init__(self, tree: ttk.Treeview, column: str, app: "App") -> None:
+        self.tree, self.column, self.app = tree, column, app
+        self.full: Dict[str, str] = {}
+        self._job: Optional[str] = None
+        self._tip: Optional[tk.Toplevel] = None
+        self._tip_job: Optional[str] = None
+        self._tip_row: Optional[str] = None
+        tree.bind("<Configure>", lambda e: self.schedule(), add="+")
+        tree.bind("<B1-Motion>", self._on_drag, add="+")
+        tree.bind("<ButtonRelease-1>", lambda e: self.schedule(), add="+")
+        tree.bind("<Motion>", self._on_motion, add="+")
+        tree.bind("<Leave>", lambda e: self._hide_tip(), add="+")
+        tree.bind("<MouseWheel>", lambda e: self._hide_tip(), add="+")
+
+    @property
+    def font(self) -> tkfont.Font:
+        return self.app.fonts["body"]
+
+    def width(self) -> int:
+        return int(self.tree.column(self.column, "width")) - self.app.px(self.PAD)
+
+    def fit(self, text: str) -> str:
+        return ellipsize_middle(self.font, text, self.width(), mark=self.MARK)
+
+    def set(self, iid: str, text: str) -> None:
+        """행을 넣은 뒤 호출: 원래 글자를 기억하고 줄인 글자를 표시한다."""
+        self.full[iid] = text
+        self.tree.set(iid, self.column, self.fit(text))
+
+    def clear(self) -> None:
+        self.full.clear()
+        self._hide_tip()
+
+    def schedule(self) -> None:
+        if self._job is None:
+            self._job = self.tree.after_idle(self.refresh)
+
+    def refresh(self) -> None:
+        self._job = None
+        if not self.full:
+            return
+        for iid, text in self.full.items():
+            if self.tree.exists(iid):
+                self.tree.set(iid, self.column, self.fit(text))
+
+    def is_truncated(self, iid: str) -> bool:
+        return iid in self.full and self.tree.set(iid, self.column) != self.full[iid]
+
+    def _on_drag(self, event) -> None:
+        if self.tree.identify_region(event.x, event.y) == "separator" or self.tree.instate(["pressed"]):
+            self.refresh()
+
+    def _column_at(self, x: int) -> str:
+        col = self.tree.identify_column(x)  # "#1", "#2", ...
+        try:
+            return self.tree["columns"][int(col.lstrip("#")) - 1]
+        except (ValueError, IndexError):
+            return ""
+
+    def _on_motion(self, event) -> None:
+        row = self.tree.identify_row(event.y)
+        target = row if row and self._column_at(event.x) == self.column and self.is_truncated(row) else None
+        if target == self._tip_row:
+            return
+        self._hide_tip()
+        if target:
+            self._tip_row = target
+            x, y = event.x_root + self.app.px(12), event.y_root + self.app.px(18)
+            self._tip_job = self.tree.after(400, lambda: self._show_tip(target, x, y))
+
+    def _show_tip(self, iid: str, x: int, y: int) -> None:
+        self._tip_job = None
+        if iid != self._tip_row or not self.tree.exists(iid):
+            return
+        p = self.app.pal
+        tip = tk.Toplevel(self.tree)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        tk.Label(tip, text=self.full[iid], font=self.app.fonts["small"], bg=p["surface"], fg=p["text"],
+                 bd=1, relief="solid", padx=self.app.px(8), pady=self.app.px(4), justify="left",
+                 wraplength=self.app.px(640)).pack()
+        tip.wm_geometry(f"+{x}+{y}")
+        self._tip = tip
+
+    def _hide_tip(self) -> None:
+        if self._tip_job is not None:
+            try:
+                self.tree.after_cancel(self._tip_job)
+            except tk.TclError:
+                pass
+            self._tip_job = None
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+        self._tip_row = None
 
 
 # ---------------------------------------------------------------------------
