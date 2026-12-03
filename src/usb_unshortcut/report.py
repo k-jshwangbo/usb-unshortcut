@@ -6,10 +6,11 @@ import csv
 import io
 from datetime import datetime
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from . import __version__
-from .scanner import ScanReport, is_invisible_name
+from .scanner import ItemSize, ScanReport, is_invisible_name
 
 KIND_LNK = "악성 바로가기"
 KIND_AUTORUN = "자동 실행"
@@ -28,6 +29,47 @@ CARD_KINDS: Dict[str, Tuple[str, ...]] = {
 Row = Tuple[str, str, str]
 
 
+def format_size(n: Optional[int]) -> str:
+    """바이트 수를 탐색기처럼 읽기 쉬운 단위로(1024 기준)."""
+    if n is None:
+        return "—"
+    if n < 1024:
+        return f"{n:,} B"
+    value = float(n)
+    for unit in ("KB", "MB", "GB", "TB"):
+        value /= 1024.0
+        if value < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}" if value < 100 else f"{value:,.0f} {unit}"
+    return f"{n:,} B"  # pragma: no cover
+
+
+def size_text(size: Optional[ItemSize]) -> str:
+    if size is None:
+        return "—"
+    if size.is_dir:
+        return "빈 폴더" if size.files == 0 else f"{size.files:,}개 · {format_size(size.bytes)}"
+    return format_size(size.bytes)
+
+
+@dataclass
+class Entry:
+    """결과 표의 한 줄."""
+
+    kind: str
+    path: str               # 화면에 보이는 경로(루트 기준)
+    reason: str
+    size: Optional[ItemSize]
+    target: Path            # 실제 경로
+
+    @property
+    def size_text(self) -> str:
+        return size_text(self.size)
+
+    @property
+    def size_bytes(self) -> int:
+        return self.size.bytes if self.size is not None else -1
+
+
 def display_path(p: Path, root: Path) -> str:
     try:
         parts = list(p.relative_to(root).parts)
@@ -37,24 +79,22 @@ def display_path(p: Path, root: Path) -> str:
     return "\\".join(parts) if parts else str(p)
 
 
-def report_rows(report: ScanReport) -> List[Row]:
-    """(구분, 경로, 설명) 행 목록."""
+def report_entries(report: ScanReport) -> List[Entry]:
+    """결과 표에 들어갈 줄(크기 포함)."""
     root = report.root
     containers = set(report.containers)
-    rows: List[Row] = []
-    rows += [(KIND_LNK, display_path(f.path, root), f.reason) for f in report.malicious_lnks]
-    rows += [(KIND_AUTORUN, display_path(f.path, root), f.reason) for f in report.autoruns]
-    rows += [(KIND_PAYLOAD, display_path(f.path, root), f.reason) for f in report.payloads]
-    rows += [
-        (KIND_CONTAINER, display_path(p, root), "보이지 않는 이름의 폴더. 안의 원본을 꺼냅니다")
-        for p in report.containers
-    ]
-    rows += [
-        (KIND_HIDDEN, display_path(p, root), "숨김/시스템 속성을 해제합니다")
-        for p in report.hidden_items
-        if p not in containers
-    ]
-    return rows
+    items: List[Tuple[str, Path, str]] = []
+    items += [(KIND_LNK, f.path, f.reason) for f in report.malicious_lnks]
+    items += [(KIND_AUTORUN, f.path, f.reason) for f in report.autoruns]
+    items += [(KIND_PAYLOAD, f.path, f.reason) for f in report.payloads]
+    items += [(KIND_CONTAINER, p, "보이지 않는 이름의 폴더. 안의 원본을 꺼냅니다") for p in report.containers]
+    items += [(KIND_HIDDEN, p, "숨김/시스템 속성을 해제합니다") for p in report.hidden_items if p not in containers]
+    return [Entry(k, display_path(p, root), why, report.sizes.get(p), p) for k, p, why in items]
+
+
+def report_rows(report: ScanReport) -> List[Row]:
+    """(구분, 경로, 설명) 행 목록."""
+    return [(e.kind, e.path, e.reason) for e in report_entries(report)]
 
 
 def card_counts(report: ScanReport) -> Dict[str, int]:
@@ -90,11 +130,13 @@ def format_text(report: ScanReport, when: Optional[datetime] = None) -> str:
     lines += [f"  {k}: {v}개" for k, v in counts.items()]
     if report.excluded_hidden:
         lines.append(f"  (원래 숨겨진 항목 {len(report.excluded_hidden)}개는 제외)")
-    rows = report_rows(report)
-    if rows:
+    entries = report_entries(report)
+    if entries:
+        total = sum(e.size.bytes for e in entries if e.size is not None)
+        lines.append(f"  전체 크기: {format_size(total)}")
         lines += ["", "[상세]"]
-        width = max(len(r[0]) for r in rows)
-        lines += [f"  {k.ljust(width)}  {p}  -  {why}" for k, p, why in rows]
+        width = max(len(e.kind) for e in entries)
+        lines += [f"  {e.kind.ljust(width)}  {e.path}  ({e.size_text})  -  {e.reason}" for e in entries]
     if report.errors:
         lines += ["", "[읽지 못한 항목]"]
         lines += [f"  {e}" for e in report.errors]
@@ -104,8 +146,11 @@ def format_text(report: ScanReport, when: Optional[datetime] = None) -> str:
 def format_csv(report: ScanReport) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(["구분", "경로", "내용"])
-    w.writerows(report_rows(report))
+    w.writerow(["구분", "경로", "내용", "크기", "크기(바이트)", "파일 수"])
+    for e in report_entries(report):
+        w.writerow([e.kind, e.path, e.reason, e.size_text,
+                    "" if e.size is None else e.size.bytes,
+                    "" if e.size is None else e.size.files])
     return buf.getvalue()
 
 

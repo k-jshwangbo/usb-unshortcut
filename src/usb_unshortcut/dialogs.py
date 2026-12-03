@@ -8,6 +8,7 @@ from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING, List
 
 from .quarantine import QuarantineItem, list_items, restore
+from .report import format_size
 from .cleaner import QUARANTINE_DIR
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -42,16 +43,17 @@ class QuarantineDialog:
 
         table = ttk.Frame(outer)
         table.pack(fill="both", expand=True)
-        cols = ("when", "original", "kind", "reason")
+        cols = ("when", "original", "kind", "reason", "size")
         self.tree = ttk.Treeview(table, columns=cols, show="headings", selectmode="extended", height=10)
         for c, title, w, stretch in (
             ("when", "격리 시각", 140, False),
             ("original", "원래 위치", 220, True),
             ("kind", "구분", 110, False),
-            ("reason", "이유", 240, True),
+            ("reason", "이유", 220, True),
+            ("size", "크기", 90, False),
         ):
             self.tree.heading(c, text=title, anchor="center")
-            self.tree.column(c, width=px(w), stretch=stretch, anchor="w")
+            self.tree.column(c, width=px(w), stretch=stretch, anchor="e" if c == "size" else "w")
         sb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -93,7 +95,11 @@ class QuarantineDialog:
         self.path_col.clear()
         for i, it in enumerate(self.items):
             path = it.original_rel.replace("/", "\\")
-            self.tree.insert("", "end", iid=str(i), values=(it.when, path, it.kind_label, it.reason or "—"))
+            try:
+                size = format_size(it.stored.stat().st_size)
+            except OSError:
+                size = "—"
+            self.tree.insert("", "end", iid=str(i), values=(it.when, path, it.kind_label, it.reason or "—", size))
             self.path_col.set(str(i), path)
         n = len(self.items)
         self.count_var.set(f"격리된 파일 {n}개 · Ctrl+A로 모두 선택" if n else "격리된 파일이 없습니다")

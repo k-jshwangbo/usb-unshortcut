@@ -34,9 +34,11 @@ from .report import (  # noqa: F401  (테스트에서 gui.* 로 사용)
     KIND_HIDDEN,
     KIND_LNK,
     KIND_PAYLOAD,
+    Entry,
     Row,
     card_counts,
     format_text,
+    report_entries,
     report_rows,
 )
 from .report import save as save_report
@@ -124,7 +126,9 @@ class App:
         self.persist = persist
         self.dialog = None
         self.filter_kind: Optional[str] = None
-        self._rows: List[Row] = []
+        self._rows: List[Entry] = []
+        # 표 정렬: (열 이름, 내림차순 여부). None이면 검사 결과 순서
+        self.sort: Optional[Tuple[str, bool]] = None
         self._known_drives: Optional[set] = None
         self._queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._drive_map: Dict[str, str] = {}
@@ -300,15 +304,11 @@ class App:
         self.empty = EmptyState(self.result_area, self)
         self.busy_view = BusyPanel(self.result_area, self)
         self.table = ttk.Frame(self.result_area)
-        cols = ("kind", "path", "reason")
+        cols = tuple(c for c, *_ in self.COLUMNS)
         self.tree = ttk.Treeview(self.table, columns=cols, show="headings", selectmode="browse", height=6)
-        for c, title, w, stretch in (
-            ("kind", "구분", 140, False),
-            ("path", "경로", 260, True),
-            ("reason", "내용", 320, True),
-        ):
-            self.tree.heading(c, text=title, anchor="center")
-            self.tree.column(c, width=self.px(w), stretch=stretch, anchor="w")
+        for c, title, w, stretch, anchor in self.COLUMNS:
+            self.tree.heading(c, text=title, anchor="center", command=lambda c=c: self.toggle_sort(c))
+            self.tree.column(c, width=self.px(w), minwidth=self.px(60), stretch=stretch, anchor=anchor)
         sb = ttk.Scrollbar(self.table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -637,20 +637,61 @@ class App:
             self.filter_kind = None
             self._apply_filter()
 
-    def visible_rows(self) -> List[Row]:
-        if self.filter_kind is None:
-            return list(self._rows)
-        kinds = CARD_KINDS[self.filter_kind]
-        return [r for r in self._rows if r[0] in kinds]
+    def visible_rows(self) -> List[Entry]:
+        rows = list(self._rows)
+        if self.filter_kind is not None:
+            kinds = CARD_KINDS[self.filter_kind]
+            rows = [r for r in rows if r.kind in kinds]
+        if self.sort is not None:
+            col, desc = self.sort
+            rows.sort(key=self.SORT_KEYS[col], reverse=desc)
+        return rows
+
+    # (열, 제목, 폭, 늘어남, 정렬)
+    COLUMNS = (
+        ("kind", "구분", 140, False, "w"),
+        ("path", "경로", 260, True, "w"),
+        ("reason", "내용", 280, True, "w"),
+        ("size", "크기", 130, False, "e"),
+    )
+    KIND_ORDER = {k: i for i, k in enumerate((KIND_LNK, KIND_AUTORUN, KIND_PAYLOAD, KIND_CONTAINER, KIND_HIDDEN))}
+    SORT_KEYS = {
+        "kind": lambda e: (App.KIND_ORDER.get(e.kind, 99), e.path.lower()),
+        "path": lambda e: e.path.lower(),
+        "reason": lambda e: (e.reason, e.path.lower()),
+        "size": lambda e: (e.size_bytes, e.path.lower()),
+    }
+
+    def toggle_sort(self, col: str) -> None:
+        """열 제목을 누를 때마다 오름차순 → 내림차순 → 원래 순서. 크기는 큰 것부터 시작한다."""
+        if self.busy:
+            return
+        first_desc = col == "size"
+        if self.sort is None or self.sort[0] != col:
+            self.sort = (col, first_desc)
+        elif self.sort[1] == first_desc:
+            self.sort = (col, not first_desc)
+        else:
+            self.sort = None
+        self._update_headings()
+        if self._rows:
+            self._apply_filter()
+
+    def _update_headings(self) -> None:
+        for c, title, *_ in self.COLUMNS:
+            mark = ""
+            if self.sort is not None and self.sort[0] == c:
+                mark = "  ▼" if self.sort[1] else "  ▲"
+            self.tree.heading(c, text=title + mark)
 
     def _apply_filter(self) -> None:
         rows = self.visible_rows()
         self.tree.delete(*self.tree.get_children())
         self.path_col.clear()
-        for kind, path, reason in rows:
-            tag = {KIND_HIDDEN: "info", KIND_CONTAINER: "warn"}.get(kind, "bad")
-            iid = self.tree.insert("", "end", values=(f"●  {kind}", path, reason), tags=(tag,))
-            self.path_col.set(iid, path)
+        for e in rows:
+            tag = {KIND_HIDDEN: "info", KIND_CONTAINER: "warn"}.get(e.kind, "bad")
+            iid = self.tree.insert("", "end", values=(f"●  {e.kind}", e.path, e.reason, e.size_text), tags=(tag,))
+            self.path_col.set(iid, e.path)
         if rows:
             self.tree.yview_moveto(0)
         for key, card in self.cards.items():
@@ -928,7 +969,7 @@ class App:
         self._show_report(report)
 
     def _show_report(self, report: ScanReport) -> None:
-        self._rows = report_rows(report)
+        self._rows = report_entries(report)
         for k, n in card_counts(report).items():
             self.cards[k].set(n)
         self.filter_kind = None

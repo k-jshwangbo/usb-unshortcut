@@ -96,6 +96,15 @@ class ScanCancelled(Exception):
     """진행 콜백에서 던지면 검사를 중단한다."""
 
 
+@dataclass(frozen=True)
+class ItemSize:
+    """파일이면 그 크기, 폴더면 안에 든 모든 파일의 합계와 개수."""
+
+    bytes: int
+    files: int = 1
+    is_dir: bool = False
+
+
 @dataclass
 class Finding:
     path: Path
@@ -113,6 +122,8 @@ class ScanReport:
     errors: List[str] = field(default_factory=list)
     # 원래 숨겨진 게 정상이라 숨김 해제 대상에서 뺀 항목
     excluded_hidden: List[Path] = field(default_factory=list)
+    # 결과에 나오는 항목의 크기(검사하면서 함께 모은다)
+    sizes: Dict[Path, ItemSize] = field(default_factory=dict)
 
     @property
     def to_quarantine(self) -> List[Finding]:
@@ -149,8 +160,13 @@ def _is_protected(path: Path, root: Path) -> bool:
     return bool(rel.parts) and rel.parts[0].lower() in PROTECTED_NAMES
 
 
-def _walk(root: Path, errors: List[str]) -> Iterator[Path]:
-    """보호 폴더를 건너뛰며 모든 항목을 돌려준다. 심볼릭 링크는 따라가지 않는다."""
+def _walk(root: Path, errors: List[str], file_sizes: Optional[Dict[Path, int]] = None,
+          dirs: Optional[Set[Path]] = None) -> Iterator[Path]:
+    """보호 폴더를 건너뛰며 모든 항목을 돌려준다. 심볼릭 링크는 따라가지 않는다.
+
+    file_sizes/dirs를 주면 파일 크기와 폴더 목록도 함께 모은다
+    (Windows에서는 scandir가 크기를 이미 알고 있어 추가 비용이 거의 없다).
+    """
     stack = [root]
     while stack:
         d = stack.pop()
@@ -168,6 +184,10 @@ def _walk(root: Path, errors: List[str]) -> Iterator[Path]:
             try:
                 if e.is_dir(follow_symlinks=False):
                     stack.append(p)
+                    if dirs is not None:
+                        dirs.add(p)
+                elif file_sizes is not None and e.is_file(follow_symlinks=False):
+                    file_sizes[p] = e.stat(follow_symlinks=False).st_size
             except OSError:
                 pass
 
@@ -228,7 +248,9 @@ def scan(
             progress(phase, done, total, path)
 
     items: List[Path] = []
-    for p in _walk(root, report.errors):
+    file_sizes: Dict[Path, int] = {}
+    dirs: Set[Path] = set()
+    for p in _walk(root, report.errors, file_sizes, dirs):
         items.append(p)
         tick("walk", len(items), None, p)
     total = len(items)
@@ -308,4 +330,31 @@ def scan(
             report.excluded_hidden.append(p)
         else:
             report.hidden_items.append(p)
+
+    report.sizes = _collect_sizes(
+        [*(f.path for f in report.to_quarantine), *report.containers, *report.hidden_items],
+        file_sizes, dirs, root,
+    )
     return report
+
+
+def _collect_sizes(targets: List[Path], file_sizes: Dict[Path, int], dirs: Set[Path],
+                   root: Path) -> Dict[Path, ItemSize]:
+    sizes: Dict[Path, ItemSize] = {}
+    dir_targets = {t for t in targets if t in dirs}
+    for t in targets:
+        if t in file_sizes:
+            sizes[t] = ItemSize(file_sizes[t])
+    if dir_targets:
+        totals = {d: [0, 0] for d in dir_targets}
+        for f, size in file_sizes.items():
+            parent = f.parent
+            while parent != root and parent != parent.parent:
+                acc = totals.get(parent)
+                if acc is not None:
+                    acc[0] += size
+                    acc[1] += 1
+                parent = parent.parent
+        for d, (b, n) in totals.items():
+            sizes[d] = ItemSize(b, n, is_dir=True)
+    return sizes

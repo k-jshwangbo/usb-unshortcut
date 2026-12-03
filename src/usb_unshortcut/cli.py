@@ -64,22 +64,27 @@ def print_report(report: ScanReport) -> None:
     root = report.root
     print(f"\n검사 대상: {root}")
     print("-" * 60)
+    from .report import size_text
+
+    def sz(p: Path) -> str:
+        return f"  ({size_text(report.sizes.get(p))})" if p in report.sizes else ""
+
     if report.malicious_lnks:
         print(f"[!] 악성 바로가기 {len(report.malicious_lnks)}개")
         for f in report.malicious_lnks:
-            print(f"    {_rel(f.path, root)}  ← {f.reason}")
+            print(f"    {_rel(f.path, root)}{sz(f.path)}  ← {f.reason}")
     if report.autoruns:
         print(f"[!] autorun.inf {len(report.autoruns)}개")
     if report.payloads:
         print(f"[!] 의심 실행 파일 {len(report.payloads)}개")
         for f in report.payloads:
-            print(f"    {_rel(f.path, root)}  ← {f.reason}")
+            print(f"    {_rel(f.path, root)}{sz(f.path)}  ← {f.reason}")
     if report.containers:
         print(f"[!] 원본을 숨겨둔 이름 없는 폴더 {len(report.containers)}개")
     if report.hidden_items:
         print(f"[i] 숨겨진 파일/폴더 {len(report.hidden_items)}개 (숨김 해제 예정)")
         for p in report.hidden_items[:20]:
-            print(f"    {_rel(p, root)}")
+            print(f"    {_rel(p, root)}{sz(p)}")
         if len(report.hidden_items) > 20:
             print(f"    ... 외 {len(report.hidden_items) - 20}개")
     if report.excluded_hidden:

@@ -493,3 +493,37 @@ def test_path_column_ellipsis_and_full_text(tmp_path, backend, monkeypatch):
         assert full in gui.format_text(app.report)
     finally:
         root.destroy()
+
+
+def test_size_column_and_sorting(tmp_path, backend, monkeypatch):
+    root_dir = tmp_path / "usb"
+    root_dir.mkdir()
+    for name, size in (("b_mid.dat", 2000), ("a_small.dat", 10), ("c_big.dat", 90000)):
+        (root_dir / name).write_bytes(b"x" * size)
+        backend.hide(root_dir / name)
+    root = _make_root()
+    try:
+        app = _scanned_app(root, backend, root_dir, monkeypatch)
+
+        def col(name):
+            return [app.tree.set(i, name) for i in app.tree.get_children()]
+
+        assert app.tree.heading("size", "text") == "크기"
+        assert set(col("size")) == {"10 B", "2.0 KB", "87.9 KB"}
+        # 크기: 처음 누르면 큰 것부터 → 다시 누르면 작은 것부터 → 다시 누르면 원래 순서
+        app.toggle_sort("size")
+        assert col("path") == ["c_big.dat", "b_mid.dat", "a_small.dat"]
+        assert app.tree.heading("size", "text").endswith("▼")
+        app.toggle_sort("size")
+        assert col("path") == ["a_small.dat", "b_mid.dat", "c_big.dat"]
+        assert app.tree.heading("size", "text").endswith("▲")
+        app.toggle_sort("size")
+        assert app.sort is None and app.tree.heading("size", "text") == "크기"
+        # 경로: 처음에는 가나다(ABC)순
+        app.toggle_sort("path")
+        assert col("path") == ["a_small.dat", "b_mid.dat", "c_big.dat"]
+        # 정렬은 카드 필터와 함께 적용된다
+        app.toggle_filter(gui.KIND_HIDDEN)
+        assert col("path") == ["a_small.dat", "b_mid.dat", "c_big.dat"]
+    finally:
+        root.destroy()
